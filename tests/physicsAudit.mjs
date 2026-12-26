@@ -243,6 +243,18 @@ const DT = 1 / 240;
     `T=${lab.thrustN.toFixed(1)}N, P=${(lab.shaftPowerW / 1000).toFixed(2)}kW, RPM=${Math.round(lab.rpm)}, FM=${fm.toFixed(3)}, |P-τω|=${pErr.toExponential(1)}, EGT=${lab.tempC.toFixed(0)}°C`);
 }
 
+// 12b. Lab -> flight export must work for both engine types (regression: speedOfSound ReferenceError)
+{
+  const lab = new EngineLabPhysics();
+  const q = lab.exportFlightParameters();
+  lab.setEngineType('TURBOPROP');
+  const f = lab.exportFlightParameters();
+  check('Lab Apply-to-Flight Export (BLDC & Turboprop)',
+    q.type === 'QUADCOPTER' && q.kT > 0 && q.kQ > 0 && q.propRadius > 0.1 &&
+      f.type === 'FIXED_WING' && f.maxStaticThrustN >= 120 && f.maxPropRPM > 0,
+    `quad kT=${q.kT.toExponential(2)}, wMax=${q.maxOmegaNom.toFixed(0)} rad/s; MALE T=${f.maxStaticThrustN.toFixed(0)}N`);
+}
+
 // 13. Fixed-Wing Building Obstacle Collision Detection
 {
   const p = new FixedWingPhysics();

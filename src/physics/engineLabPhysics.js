@@ -100,6 +100,10 @@ export class EngineLabPhysics {
     return pressurePa / (287.058 * tempK);
   }
 
+  computeSpeedOfSound() {
+    return 331.3 * Math.sqrt((this.ambientTempC + 273.15) / 273.15);
+  }
+
   /**
    * Computes propeller kT (N/(rad/s)^2) & kQ (N*m/(rad/s)^2) from physical geometry
    */
@@ -132,7 +136,7 @@ export class EngineLabPhysics {
   step(dt) {
     this.simTime += dt;
     this.airDensity = this.computeAirDensity();
-    const speedOfSound = 331.3 * Math.sqrt((this.ambientTempC + 273.15) / 273.15);
+    const speedOfSound = this.computeSpeedOfSound();
 
     // Handle automated 0 -> 100% dynamometer throttle sweep
     if (this.sweepActive) {
@@ -306,7 +310,7 @@ export class EngineLabPhysics {
       const { kv, resistanceOhm, cells, propDiamIn, propPitchIn, blades } = this.bldc;
       const diamM = propDiamIn * 0.0254;
       const pitchRatio = propPitchIn / propDiamIn;
-      const estMach = (this.omega * (diamM / 2)) / speedOfSound;
+      const estMach = (this.omega * (diamM / 2)) / this.computeSpeedOfSound();
       const { kTBase, kQBase } = this.computePropCoefficients(diamM, pitchRatio, blades, estMach);
       // Estimate peak loaded angular velocity at 100% throttle
       const vNom = cells * 3.85;
