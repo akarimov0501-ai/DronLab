@@ -1,4 +1,5 @@
 import { AIRCRAFT, aircraftFacts } from '../aircraft.js';
+import { CardDialog } from './cardDialog.js';
 import { t } from './i18n.js';
 
 // Top-view outlines in a 100 x 100 box, nose up
@@ -26,31 +27,10 @@ function icon({ id, family, spec }) {
 }
 
 /** Dialog with one card per aircraft; calls onPick(id). */
-export class AircraftPicker {
-  constructor({ dialog, button, onPick, onOpen }) {
-    this.dialog = dialog;
-    this.button = button;
+export class AircraftPicker extends CardDialog {
+  constructor(options) {
+    super({ ...options, attr: 'aircraft' });
     this.current = null;
-    this.onOpen = onOpen;
-    button.addEventListener('click', () => this.toggle());
-    dialog.addEventListener('click', (e) => {
-      const card = e.target.closest('[data-aircraft]');
-      if (!card) return;
-      this.toggle(false);
-      onPick(card.dataset.aircraft);
-    });
-    document.addEventListener('pointerdown', (e) => {
-      if (!dialog.contains(e.target) && !button.contains(e.target)) this.toggle(false);
-    });
-    document.addEventListener('keydown', (e) => e.key === 'Escape' && this.toggle(false));
-  }
-
-  toggle(open = this.dialog.classList.contains('hidden')) {
-    this.dialog.classList.toggle('hidden', !open);
-    this.button.setAttribute('aria-expanded', String(open));
-    if (!open) return;
-    this.onOpen?.();
-    this.dialog.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
   }
 
   /** Redraws names and numbers in the current language. */

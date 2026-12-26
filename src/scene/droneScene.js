@@ -63,6 +63,7 @@ export class DroneScene {
     this.airfield = buildAirfield(this.scene);
     this.obstacles = this.airfield.obstacles;
     this.gates = this.airfield.gates;
+    this.freeGates = true; // false while a mission owns the hoops
     this.radarDish = this.airfield.radarDish;
     this.windsockPivot = this.airfield.windsockPivot;
     this.windsockCone = this.airfield.windsockCone;
@@ -503,8 +504,8 @@ export class DroneScene {
       this.waypointMesh.visible = false;
     }
 
-    // 10. Check FPV Gates
-    for (let i = 0; i < this.gates.length; i++) {
+    // 10. Free flight: count the hoops
+    for (let i = 0; this.freeGates && i < this.gates.length; i++) {
       const g = this.gates[i];
       if (g.cooldown > 0) g.cooldown -= dt;
       if (aircraft.position.distanceTo(g.position) < g.radius + (hasWing ? 1.5 * size : 0) && g.cooldown <= 0) {

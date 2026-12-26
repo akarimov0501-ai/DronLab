@@ -7,7 +7,8 @@
     "dev": "vite --port 5173",
     "build": "vite build",
     "preview": "vite preview --port 4173",
-    "test:physics": "node tests/physicsAudit.mjs"
+    "test:physics": "node tests/physicsAudit.mjs",
+    "test:missions": "node tests/missionAudit.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

@@ -206,6 +206,7 @@ export class FlightController {
     this.stopTest();
     this.autoTakeoff = false;
     this.autoLand = true;
+    this.landSpot = null;
   }
 
   startTest(testName, drone) {
@@ -244,6 +245,21 @@ export class FlightController {
     this.activeTest = null;
     this.activeWaypoint = null;
     this.testTimer = 0;
+  }
+
+  /** [pitch, roll] in rad that fly toward a point (dx, dz) metres away and stop there. */
+  _tiltToward(dx, dz, vel, yaw, brake) {
+    const dist = Math.hypot(dx, dz);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    // Desired world horizontal velocity (capped at 4.2 m/s)
+    const desSpeed = Math.min(4.2, dist * 0.9);
+    const errVx = (dist > 0.05 ? (dx / dist) * desSpeed : 0) - vel.x;
+    const errVz = (dist > 0.05 ? (dz / dist) * desSpeed : 0) - vel.z;
+    // Rotate velocity error into yaw-aligned body frame
+    const errFwd = -errVx * sinY - errVz * cosY;
+    const errRight = errVx * cosY - errVz * sinY;
+    return [Math.max(-0.34, Math.min(0.34, -errFwd * brake)), Math.max(-0.34, Math.min(0.34, errRight * brake))];
   }
 
   update(drone, input, dt) {
@@ -334,22 +350,20 @@ export class FlightController {
           }
 
           if (this.activeWaypoint) {
-            const cosY = Math.cos(yaw);
-            const sinY = Math.sin(yaw);
-            // Desired world horizontal velocity toward waypoint (capped at 4.2 m/s)
-            const desSpeed = Math.min(4.2, dist * 0.9);
-            const desVx = dist > 0.05 ? (dx / dist) * desSpeed : 0;
-            const desVz = dist > 0.05 ? (dz / dist) * desSpeed : 0;
-
-            const errVx = desVx - vel.x;
-            const errVz = desVz - vel.z;
-            // Rotate velocity error into yaw-aligned body frame
-            const errFwd = -errVx * sinY - errVz * cosY;
-            const errRight = errVx * cosY - errVz * sinY;
-
-            autoPitchCmd = Math.max(-0.34, Math.min(0.34, -errFwd * brake));
-            autoRollCmd = Math.max(-0.34, Math.min(0.34, errRight * brake));
+            [autoPitchCmd, autoRollCmd] = this._tiltToward(dx, dz, vel, yaw, brake);
           }
+        }
+      }
+
+      // Come straight down on the spot where Land was pressed instead of drifting with the wind
+      if (this.autoLand) {
+        if (Math.abs(input.pitch) >= 0.05 || Math.abs(input.roll) >= 0.05) {
+          this.landSpot = null; // the pilot is moving it
+        } else {
+          // Aim where the braking will end
+          this.landSpot ??= { x: drone.position.x + vel.x * 0.8, z: drone.position.z + vel.z * 0.8 };
+          const { x, z } = this.landSpot;
+          [autoPitchCmd, autoRollCmd] = this._tiltToward(x - drone.position.x, z - drone.position.z, vel, yaw, brake);
         }
       }
 

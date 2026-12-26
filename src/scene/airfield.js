@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { BUILDINGS, GATES, HANGAR, OBSTACLES, RUNWAY, TOWER } from '../world.js';
 import { paint, place, rod, solid } from './shapes.js';
 
 /**
@@ -24,7 +25,6 @@ const GROUND_TILE = 16; // m
 
 export function buildAirfield(scene) {
   const rand = rng(20261);
-  const obstacles = [];
   const gates = [];
   const add = (geo, mat, opts, parent = scene) => {
     const m = solid(geo, mat, opts);
@@ -152,7 +152,7 @@ export function buildAirfield(scene) {
     },
     { anisotropy: 16 }
   );
-  add(place(new THREE.BoxGeometry(13, 0.03, 260), -15, 0.006, -20), std(0xffffff, 0.92, 0, { map: runwayTex, ...decal(4) }), FLAT);
+  add(place(new THREE.BoxGeometry(RUNWAY.w, 0.03, RUNWAY.d), RUNWAY.x, 0.006, RUNWAY.z), std(0xffffff, 0.92, 0, { map: runwayTex, ...decal(4) }), FLAT);
   const taxiTex = paint(256, 256, (ctx, w, h) => {
     asphalt(ctx, w, h);
     ctx.fillStyle = '#e3b008';
@@ -264,9 +264,7 @@ export function buildAirfield(scene) {
   // ------------------------------------------------------------------
   // 4. Hangar — barrel roof inside its 16 x 12 x 7.5 m collision box
   // ------------------------------------------------------------------
-  const HX = 22;
-  const HZ = -18;
-  obstacles.push({ type: 'box', x: HX, z: HZ, w: 16, d: 12, h: 7.5 });
+  const { x: HX, z: HZ } = HANGAR;
   const EAVE = 4.7;
   const RISE = 7.5 - EAVE;
   // Footings reach below grade so wall shadows start right at the ground line
@@ -341,9 +339,7 @@ export function buildAirfield(scene) {
   // ------------------------------------------------------------------
   // 5. Control tower (5 x 5 x 13 m box) with flared glass cab and radar
   // ------------------------------------------------------------------
-  const TX = 17;
-  const TZ = -10;
-  obstacles.push({ type: 'box', x: TX, z: TZ, w: 5, d: 5, h: 13 });
+  const { x: TX, z: TZ } = TOWER;
   const concrete = paint(256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#d5d8da';
     ctx.fillRect(0, 0, w, h);
@@ -478,13 +474,7 @@ export function buildAirfield(scene) {
   };
   const roofMat = std(0x7b8086, 0.92, 0);
   const metalMat = std(0xb8c0c8, 0.45, 0.6);
-  [
-    { x: -29, z: -26, w: 8, d: 8, h: 14, wall: '#c9b79c' },
-    { x: -30, z: 12, w: 9, d: 8, h: 10, wall: '#b7c0c6' },
-    { x: 25, z: 16, w: 7, d: 11, h: 16, wall: '#bf8d6f' },
-    { x: 0, z: -50, w: 16, d: 8, h: 24, wall: '#aab6c2' },
-  ].forEach(({ wall, ...b }) => {
-    obstacles.push({ type: 'box', ...b });
+  BUILDINGS.forEach(({ wall, ...b }) => {
     const tex = facade(wall);
     Object.values(tex).forEach((t) => (t.wrapS = t.wrapT = THREE.RepeatWrapping));
     const top = b.h - 0.55; // parapet reaches exactly the collision height
@@ -547,14 +537,7 @@ export function buildAirfield(scene) {
   const gateMat = std(0x0ea5e9, 0.35, 0.1, { emissive: 0x0284c7, emissiveIntensity: 0.35 });
   const passMat = std(0x22c55e, 0.35, 0.1, { emissive: 0x16a34a, emissiveIntensity: 0.55 });
   const sleeveMat = std(0xf4f6f8, 0.6, 0);
-  [
-    { x: 0, y: 4.5, z: -14, rotY: 0 },
-    { x: 9, y: 6.0, z: -26, rotY: -0.45 },
-    { x: 14, y: 5.0, z: -2, rotY: -1.5 },
-    { x: 10, y: 4.0, z: 12, rotY: -2.4 },
-    { x: -10, y: 5.5, z: 9, rotY: 2.3 },
-    { x: -12, y: 4.5, z: -9, rotY: 0.65 },
-  ].forEach((g, id) => {
+  GATES.forEach((g, id) => {
     const group = new THREE.Group();
     group.position.set(g.x, g.y, g.z);
     group.rotation.y = g.rotY;
@@ -578,7 +561,7 @@ export function buildAirfield(scene) {
       {},
       group
     );
-    gates.push({ id, position: new THREE.Vector3(g.x, g.y, g.z), radius: 2.0, torus, passed: false, cooldown: 0, passMat });
+    gates.push({ id, position: new THREE.Vector3(g.x, g.y, g.z), radius: 2.0, torus, passed: false, cooldown: 0, gateMat, passMat });
   });
 
   // ------------------------------------------------------------------
@@ -616,7 +599,7 @@ export function buildAirfield(scene) {
   scene.add(crowns, trunks);
 
   return {
-    obstacles,
+    obstacles: OBSTACLES,
     gates,
     radarDish,
     windsockPivot,
