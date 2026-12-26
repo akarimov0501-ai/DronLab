@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview --port 4173",
     "test:physics": "node tests/physicsAudit.mjs",
-    "test:missions": "node tests/missionAudit.mjs"
+    "test:missions": "node tests/missionAudit.mjs",
+    "test:ai": "node tests/aiPilotAudit.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

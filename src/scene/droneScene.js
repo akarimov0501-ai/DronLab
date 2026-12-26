@@ -8,6 +8,8 @@ const FOG_COLOR = 0xbfd6ea;
 
 const NO_FORCE = new THREE.Vector3();
 
+const PHOTO = { w: 768, h: 576 }; // onboard photo, px
+
 export class DroneScene {
   constructor(container, { touch = false } = {}) {
     this.quality = renderQuality(touch);
@@ -496,7 +498,7 @@ export class DroneScene {
     }
 
     // 9. Active Waypoint Beacon
-    if (controller.activeWaypoint) {
+    if (controller.activeWaypoint?.distanceTo(aircraft.position) > 1.5) {
       this.waypointMesh.visible = true;
       this.waypointMesh.position.copy(controller.activeWaypoint);
       this.waypointMesh.rotation.y += 2.2 * dt;
@@ -522,6 +524,70 @@ export class DroneScene {
     this._updateCamera(aircraft, dt);
     this._followView(aircraft);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Photo from a level gimbal camera under the aircraft, without the simulator's helper graphics.
+   * @param tiltDeg 0 = horizon, -90 = straight down
+   * @returns {string} base64 JPEG
+   */
+  capturePhoto(aircraft, tiltDeg) {
+    const cam = (this.photoCamera ??= new THREE.PerspectiveCamera(60, PHOTO.w / PHOTO.h, 0.05, 1600));
+    cam.position.copy(aircraft.position);
+    cam.rotation.set(THREE.MathUtils.degToRad(tiltDeg), aircraft.getEulerAngles().yaw, 0, 'YXZ');
+    cam.updateMatrixWorld();
+
+    const hidden = this._helpers().filter((o) => o.visible);
+    hidden.forEach((o) => (o.visible = false));
+    this.sky.position.copy(cam.position);
+    this.airfield.followCamera(cam.position);
+
+    // Drawn into a corner of the visible canvas, copied out, then painted over in the same task
+    const { renderer } = this;
+    const { x: W, y: H } = renderer.getSize(new THREE.Vector2());
+    const w = Math.min(W, (H * PHOTO.w) / PHOTO.h);
+    const h = (w * PHOTO.h) / PHOTO.w;
+    const px = renderer.getPixelRatio();
+    renderer.setViewport(0, 0, w, h);
+    renderer.setScissor(0, 0, w, h);
+    renderer.setScissorTest(true);
+    renderer.render(this.scene, cam);
+    const photo = (this.photoCanvas ??= Object.assign(document.createElement('canvas'), { width: PHOTO.w, height: PHOTO.h }));
+    const source = renderer.domElement;
+    photo.getContext('2d').drawImage(source, 0, source.height - h * px, w * px, h * px, 0, 0, PHOTO.w, PHOTO.h);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, W, H);
+
+    hidden.forEach((o) => (o.visible = true));
+    this._followView(aircraft);
+    renderer.render(this.scene, this.camera);
+    return photo.toDataURL('image/jpeg', 0.8).split(',')[1];
+  }
+
+  /**
+   * What the last photo shows at a point: like a laser rangefinder on the gimbal.
+   * @param u,v 0..1 from the left / top edge
+   * @returns {{point: THREE.Vector3, distance: number}|null} null = sky
+   */
+  measurePhoto(u, v) {
+    if (!this.photoCamera) return null;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(u * 2 - 1, 1 - v * 2), this.photoCamera);
+    const skip = new Set([this.sky, ...this._helpers()]);
+    const solid = (o) => {
+      for (; o; o = o.parent) if (!o.visible || skip.has(o)) return false;
+      return true;
+    };
+    const hit = ray.intersectObjects(this.scene.children, true).find(({ object }) => object.isMesh && solid(object));
+    return hit ? { point: hit.point, distance: hit.distance } : null;
+  }
+
+  /** Everything that exists for the pilot's view only, plus the aircraft carrying the camera. */
+  _helpers() {
+    return [
+      this.model.root, this.dragArrow, this.windArrow, this.liftArrow, this.fwThrustArrow, this.trailLine,
+      this.altDropLine, this.groundTargetRing, this.waypointMesh, this.windParticles, this.downwashParticles,
+    ];
   }
 
   _followView(aircraft) {

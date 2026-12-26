@@ -65,7 +65,12 @@ Ten missions, each in the aircraft built for the job. Finishing gives one star, 
 
 Wind, cargo and air conditions are fixed per mission, so results compare. Missions are plain data in `src/missions/missions.js`; step types live in `src/missions/missionRunner.js`.
 
-### 7. Phones & Tablets
+### 7. AI Pilot (experimental)
+Give a multirotor orders in plain words ("find the tallest building and fly up to it"). Google's **Gemini Robotics-ER 2** (`gemini-robotics-er-2-preview`) looks at photos from the onboard camera and picks one of five tools: `takeoff`, `fly_to`, `look`, `measure_point`, `land`. The flight controller does the flying; `src/ai/flightTools.js` refuses paths through buildings, impossible altitudes and roof landings. Moving a stick or pressing Stop takes control back.
+
+It needs your own [Gemini API key](https://aistudio.google.com/apikey), entered in the panel. The key is stored only in your browser and sent only to Google; usage is billed to your account. `npm run test:ai` checks the tools and the model loop with scripted replies, without calling the model.
+
+### 8. Phones & Tablets
 On touch devices and small windows the side panels become sheets opened from the bottom dock (`Telemetry` / `Setup` / `Chart`), a one-line readout stays on top, and two thumb sticks fly the aircraft. Portrait and landscape both work; the camera re-centres in whatever part of the screen is free, and rendering resolution steps down automatically on slower GPUs.
 
 ## Quick Start

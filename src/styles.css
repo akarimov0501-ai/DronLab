@@ -852,6 +852,103 @@ input[type="range"] {
   text-align: center;
 }
 
+/* AI pilot: takes the place of the telemetry panel while open */
+.ai-panel {
+  left: 10px;
+  width: 300px;
+  flex-direction: column;
+}
+.hud-panel.ai-panel { display: none; }
+body[data-sheet='ai'] .hud-panel.ai-panel { display: flex; }
+body[data-sheet='ai'] .hud-left { display: none; }
+#btn-ai.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #020617;
+}
+.ai-key-form,
+.ai-chat,
+.ai-examples,
+.ai-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.ai-panel p { line-height: 1.45; }
+.ai-panel a { color: var(--accent); }
+.ai-small { font-size: 11px; color: var(--text-muted); }
+.ai-panel input,
+.ai-panel textarea {
+  width: 100%;
+  padding: 7px 9px;
+  background: rgba(2, 6, 23, 0.6);
+  border: 1px solid var(--border-glass);
+  border-radius: 7px;
+  color: var(--text-main);
+  font: 13px/1.4 var(--font-sans);
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ai-panel input:focus-visible,
+.ai-panel textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.ai-view {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 7px;
+  border: 1px solid var(--border-glass);
+}
+.ai-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.ai-log:empty { display: none; }
+.ai-log p {
+  flex: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ai-user {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: rgba(56, 189, 248, 0.22);
+}
+.ai-step { color: var(--text-muted); font-size: 12px; }
+.ai-step::before { content: '…'; display: inline-block; width: 16px; }
+.ai-step.done::before { content: '✓'; color: var(--green); }
+.ai-step.failed::before { content: '✕'; color: var(--amber); }
+.ai-note { color: var(--text-muted); font-size: 12px; }
+.ai-error { color: #fca5a5; }
+.ai-examples .btn { text-align: left; font-weight: 500; }
+.ai-form {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.ai-form .btn { flex: none; }
+.ai-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font: 11px var(--font-sans);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Real-Time Oscilloscope */
 .hud-scope {
   position: fixed;
@@ -1229,6 +1326,14 @@ kbd {
   body[data-sheet='config'] .hud-right {
     display: block;
   }
+  #btn-ai { display: none; } /* it is in the dock */
+  .ai-panel input,
+  .ai-panel textarea { font-size: 16px; } /* smaller text makes iOS zoom in */
+  /* The log scrolls, so the order box never leaves the screen */
+  .ai-log { flex: 0 1 auto; min-height: 64px; max-height: none; }
+  .ai-view { flex: none; width: auto; height: 90px; align-self: center; }
+  .ai-form { flex: none; }
+  .ai-link { min-height: 32px; font-size: 12px; }
   /* Lab: throttle comes right after the headline numbers, above the long read-out */
   body[data-sheet='telemetry'] .hud-left.lab-only {
     display: flex;
@@ -1320,7 +1425,8 @@ kbd {
     pointer-events: auto;
   }
   body[data-sheet='telemetry'] .touch-ui,
-  body[data-sheet='config'] .touch-ui {
+  body[data-sheet='config'] .touch-ui,
+  body[data-sheet='ai'] .touch-ui {
     display: none;
   }
   .touch-actions {
@@ -1431,7 +1537,8 @@ kbd {
     transform: translateX(-50%);
   }
   /* An open drawer pushes the dock to the middle of the space that is left */
-  body[data-sheet='telemetry'] .mobile-dock {
+  body[data-sheet='telemetry'] .mobile-dock,
+  body[data-sheet='ai'] .mobile-dock {
     left: calc(50% + (var(--sl) + var(--panel-w)) / 2);
   }
   body[data-sheet='config'] .mobile-dock {
@@ -1443,7 +1550,8 @@ kbd {
     width: var(--panel-w);
     max-height: none;
   }
-  .hud-left { right: auto; }
+  .hud-left,
+  .ai-panel { right: auto; }
   .hud-right { left: auto; }
   /* Left corner, clear of the aircraft in the middle */
   .hud-scope {

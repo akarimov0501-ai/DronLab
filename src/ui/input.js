@@ -23,6 +23,7 @@ export class InputManager {
   }
 
   _onKeyDown(e) {
+    if (e.target.matches?.('textarea, input[type="password"]')) return; // typing, not flying
     // Prevent page scroll on Space / Arrows
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
       e.preventDefault();

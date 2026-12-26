@@ -9,6 +9,8 @@ import { TelemetryChart } from './ui/telemetryChart.js';
 import { LabChart } from './ui/labChart.js';
 import { AircraftPicker } from './ui/aircraftPicker.js';
 import { MissionUI } from './ui/missionUI.js';
+import { AiPanel } from './ui/aiPanel.js';
+import { FlightTools } from './ai/flightTools.js';
 import { MissionScene } from './scene/missionScene.js';
 import { MissionRunner } from './missions/missionRunner.js';
 import { missionById } from './missions/missions.js';
@@ -338,6 +340,7 @@ function applyLanguageUI(lang) {
   setLang(lang);
   picker.render();
   missionUI.render();
+  aiPanel.render();
   els.langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
   refreshDynamicLabels();
   syncTopbarHeight();
@@ -348,6 +351,7 @@ els.langBtns.forEach((btn) =>
 );
 
 function switchAircraft(type) {
+  aiPanel.stop();
   activeType = type;
   const isLab = type === 'LAB';
   // A recording belongs to one aircraft: its columns depend on the rotor count
@@ -396,6 +400,7 @@ function switchAircraft(type) {
     activeController.triggerTakeoff(0);
   }
   setModeUI('HOVER');
+  aiPanel.render();
   syncTopbarHeight();
 }
 
@@ -430,6 +435,7 @@ function resetPressed() {
 }
 
 function resetAircraft() {
+  aiPanel.stop();
   if (activeType === 'LAB') {
     engineLab.coolDown();
     return;
@@ -505,6 +511,7 @@ function updateFaultUI() {
 }
 
 function takeoff() {
+  aiPanel.stop();
   const a = activeAircraft;
   if (a.crashed) {
     if (hasWing()) a.reset(false);
@@ -516,6 +523,7 @@ function takeoff() {
 }
 
 function land() {
+  aiPanel.stop();
   activeController.triggerLand();
   setModeUI('HOVER');
 }
@@ -618,6 +626,42 @@ function missionGuide() {
   return { turn: Math.atan2(Math.sin(turn), Math.cos(turn)), dist: Math.hypot(dx, dz), dy };
 }
 
+// --- AI PILOT ---
+const aiPanel = new AiPanel({
+  canFly: () => activeType !== 'LAB' && craft.family === 'MULTI',
+  onStop: () => activeController.holdPosition(activeAircraft),
+  onSwitch: () => {
+    flyFree('QUADCOPTER');
+    mobile.setSheet('ai');
+  },
+  createTools: (sleep) => {
+    const aircraft = activeAircraft;
+    setModeUI('HOVER');
+    return new FlightTools({
+      aircraft,
+      controller: activeController,
+      sleep,
+      mission: missionBrief,
+      camera: {
+        photo: (tilt) => scene3d.capturePhoto(aircraft, tilt),
+        measure: (u, v) => scene3d.measurePhoto(u, v),
+      },
+    });
+  },
+});
+
+/** The current objective, as much of it as the pilot is shown. */
+function missionBrief() {
+  if (mission?.state !== 'RUNNING') return null;
+  const { target, signal, progress } = mission.step;
+  return {
+    task: missionUI.goal.textContent,
+    ...(target && { target: { x: Math.round(target.x), z: Math.round(target.z), altitude: Math.round(target.y) } }),
+    ...(progress != null && { progress_percent: Math.round(progress * 100) }),
+    ...(signal != null && { signal_strength: Number(signal.toFixed(2)) }),
+  };
+}
+
 els.tabBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.tab;
@@ -633,7 +677,11 @@ els.scopeBtns.forEach((btn) => {
   });
 });
 
-els.modeBtns.forEach((btn) => btn.addEventListener('click', () => setModeUI(btn.dataset.mode)));
+function pickMode(mode) {
+  aiPanel.stop();
+  setModeUI(mode);
+}
+els.modeBtns.forEach((btn) => btn.addEventListener('click', () => pickMode(btn.dataset.mode)));
 els.camBtns.forEach((btn) => btn.addEventListener('click', () => setCamUI(btn.dataset.cam)));
 
 els.btnTakeoff.addEventListener('click', takeoff);
@@ -698,6 +746,7 @@ els.chkTrail.addEventListener('change', (e) => scene3d.setShowTrail(e.target.che
 els.btnClearTrail.addEventListener('click', () => scene3d.clearTrail());
 
 function launchTest(name, scopeMode) {
+  aiPanel.stop();
   if (activeAircraft.crashed) resetAircraft();
   setModeUI('HOVER');
   activeController.startTest(name, activeAircraft);
@@ -709,7 +758,10 @@ function launchTest(name, scopeMode) {
 els.btnTestAlt.addEventListener('click', () => launchTest('STEP_ALT', 'ALT'));
 els.btnTestRoll.addEventListener('click', () => launchTest('STEP_ROLL', 'PID'));
 els.btnTestSquare.addEventListener('click', () => launchTest('SQUARE', 'ALT'));
-els.btnTestStop.addEventListener('click', () => activeController.stopTest());
+els.btnTestStop.addEventListener('click', () => {
+  aiPanel.stop();
+  activeController.stopTest();
+});
 
 function syncPIDSliders() {
   const gains = {
@@ -860,7 +912,7 @@ els.slLabTemp.addEventListener('input', (e) => {
 });
 
 const inputMgr = new InputManager({
-  onMode: (m) => activeType !== 'LAB' && setModeUI(m),
+  onMode: (m) => activeType !== 'LAB' && pickMode(m),
   onCycleCamera: cycleCamera,
   onReset: resetPressed,
   onTakeoff: () => activeType !== 'LAB' && takeoff(),
@@ -891,6 +943,7 @@ new ResizeObserver(() => {
   mobile.refresh();
 }).observe(container);
 new ResizeObserver(() => mobile.refresh()).observe(topbarEl);
+new ResizeObserver(() => mobile.refresh()).observe(document.getElementById('ai-panel'));
 
 document.getElementById('touch-takeoff').addEventListener('click', () => els.btnTakeoff.click());
 document.getElementById('touch-land').addEventListener('click', () => els.btnLand.click());
@@ -1168,7 +1221,7 @@ function updateFlightHUD() {
   } else if (a.gustPulseTimer > 0) {
     els.alertBanner.classList.add('warn');
     els.alertText.textContent = t('alertGust', { spd: windSpdLive.toFixed(1) });
-  } else if (c.activeTest) {
+  } else if (c.activeTest && c.activeTest !== 'GOTO') {
     els.alertBanner.classList.add('info');
     els.alertText.textContent = t('alertTest', { name: c.activeTest, t: c.testTimer.toFixed(1) });
   } else {
@@ -1186,6 +1239,7 @@ function animate(now) {
   if (toastTimer > 0) toastTimer = Math.max(0, toastTimer - frameDt);
 
   const stickInput = inputMgr.update(frameDt);
+  if (Object.values(stickInput).some((v) => Math.abs(v) > 0.15)) aiPanel.stop();
 
   // Fixed-step 240Hz physics loop
   accumulator += frameDt;

@@ -74,6 +74,7 @@
       <div class="action-btns">
         <button id="btn-takeoff" class="btn btn-primary flight-only" data-i18n="btnTakeoff">Uchish [T]</button>
         <button id="btn-land" class="btn flight-only" data-i18n="btnLand">Qo'nish [L]</button>
+        <button id="btn-ai" class="btn flight-only" data-open-sheet="ai" data-i18n="aiTitle">AI uchuvchi</button>
         <button id="btn-reset" class="btn flight-only" data-i18n="btnReset">Reset [R]</button>
         <button id="btn-audio" class="btn">Ovoz: O'chiq</button>
         <button id="btn-fullscreen" class="btn hidden" data-i18n="btnFullscreen">To'liq ekran</button>
@@ -369,6 +370,33 @@
     </div>
   </aside>
 
+  <!-- AI pilot: orders in plain words, flown by Gemini Robotics-ER (src/ui/aiPanel.js) -->
+  <aside class="hud-panel ai-panel flight-only" id="ai-panel">
+    <div class="panel-header" data-i18n="aiTitle">AI uchuvchi</div>
+    <form id="ai-key-form" class="ai-key-form" autocomplete="off">
+      <p data-i18n="aiKeyHelp"></p>
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" data-i18n="aiKeyLink"></a>
+      <label for="ai-key" data-i18n="aiKeyLabel"></label>
+      <input id="ai-key" type="password" autocomplete="off" spellcheck="false" />
+      <p class="ai-small" data-i18n="aiKeyPrivacy"></p>
+      <button class="btn btn-primary" data-i18n="aiKeySave"></button>
+    </form>
+    <div id="ai-chat" class="ai-chat hidden">
+      <img id="ai-view" class="ai-view hidden" alt="" />
+      <div id="ai-log" class="ai-log" aria-live="polite"></div>
+      <div id="ai-examples" class="ai-examples"></div>
+      <div id="ai-switch" class="ai-switch hidden">
+        <p data-i18n="aiNeedMulti"></p>
+        <button id="ai-switch-btn" class="btn btn-primary" data-i18n="aiSwitch"></button>
+      </div>
+      <form id="ai-form" class="ai-form">
+        <textarea id="ai-input" rows="2"></textarea>
+        <button id="ai-send" class="btn btn-primary"></button>
+      </form>
+      <button id="ai-key-change" class="ai-link" type="button" data-i18n="aiKeyChange"></button>
+    </div>
+  </aside>
+
   <!-- Live Oscilloscope Widget (Flight Mode) -->
   <section class="hud-scope flight-only">
     <div class="scope-header">
@@ -403,6 +431,7 @@
     <button data-open-sheet="telemetry" data-i18n="dockTelemetry">Telemetriya</button>
     <button data-open-sheet="config" data-i18n="dockConfig">Sozlash</button>
     <button data-open-sheet="chart" data-i18n="dockChart">Grafik</button>
+    <button class="flight-only" data-open-sheet="ai">AI</button>
   </nav>
 
   <!-- Bottom Keyboard Controls Hint (Flight Mode) -->

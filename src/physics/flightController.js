@@ -150,7 +150,8 @@ export class FlightController {
     this.targetRollDeg = 0;
 
     // Automated Test Maneuver State Machine
-    this.activeTest = null; // null | 'STEP_ALT' | 'STEP_ROLL' | 'SQUARE'
+    this.activeTest = null; // null | 'STEP_ALT' | 'STEP_ROLL' | 'SQUARE' | 'GOTO'
+    this.goalYaw = null; // rad, held while GOTO is active
     this.testTimer = 0;
     this.testBaseAlt = 4.0;
     this.waypoints = [];
@@ -237,6 +238,26 @@ export class FlightController {
     }
   }
 
+  /** Flies to a point (altitude above ground, yaw in rad) and holds it until another command or a stick input. */
+  goTo(x, z, altitude, yaw) {
+    this.mode = 'HOVER';
+    this.autoLand = false;
+    this.autoTakeoff = false;
+    this.activeTest = 'GOTO';
+    this.testTimer = 0;
+    this.targetAltitude = altitude;
+    this.goalYaw = yaw;
+    this.activeWaypoint = new THREE.Vector3(x, altitude + this.spec.skidHeight, z);
+  }
+
+  /** Stops whatever is being flown automatically and hovers here (or stays parked). */
+  holdPosition(drone) {
+    this.stopTest();
+    this.autoTakeoff = false;
+    this.autoLand = false;
+    this.targetAltitude = drone.isGrounded ? 0 : Math.max(0, drone.position.y - this.spec.skidHeight);
+  }
+
   motorsOff() {
     return new Array(this.spec.rotors.length).fill(0);
   }
@@ -244,6 +265,7 @@ export class FlightController {
   stopTest() {
     this.activeTest = null;
     this.activeWaypoint = null;
+    this.goalYaw = null;
     this.testTimer = 0;
   }
 
@@ -275,7 +297,8 @@ export class FlightController {
       this.activeTest &&
       (Math.abs(input.pitch) > 0.15 ||
         Math.abs(input.roll) > 0.15 ||
-        Math.abs(input.throttle) > 0.15)
+        Math.abs(input.throttle) > 0.15 ||
+        (this.goalYaw !== null && Math.abs(input.yaw) > 0.15))
     ) {
       this.stopTest();
     }
@@ -352,6 +375,9 @@ export class FlightController {
           if (this.activeWaypoint) {
             [autoPitchCmd, autoRollCmd] = this._tiltToward(dx, dz, vel, yaw, brake);
           }
+        } else if (this.activeTest === 'GOTO') {
+          const { x, z } = this.activeWaypoint;
+          [autoPitchCmd, autoRollCmd] = this._tiltToward(x - drone.position.x, z - drone.position.z, vel, yaw, brake);
         }
       }
 
@@ -431,6 +457,10 @@ export class FlightController {
       targetPitchRate = (targetPitchAngle - pitch) * this.angleKp;
       targetRollRate = -(targetRollAngle - roll) * this.angleKp;
       targetYawRate = -input.yaw * 2.4;
+      if (this.goalYaw !== null) {
+        const turn = Math.atan2(Math.sin(this.goalYaw - yaw), Math.cos(this.goalYaw - yaw));
+        targetYawRate = Math.max(-1.2, Math.min(1.2, turn * 1.8));
+      }
     } else if (this.mode === 'STABILIZE') {
       if (drone.isGrounded && input.throttle <= 0) {
         this.resetIntegrators();
