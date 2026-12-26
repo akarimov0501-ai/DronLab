@@ -47,7 +47,25 @@ To add a type, put its numbers in `src/physics/airframes.js`, write a model, and
 ### 5. Procedural 3D Models
 No external assets: every shape is generated in code. `src/scene/shapes.js` holds the shared toolkit (lofted hulls, NACA airfoil surfaces, twisted propeller blades with real pitch), `parts.js` the rotors, propellers and hinged surfaces shared by the newer aircraft; they are used by `quadModel.js`, `multirotorModels.js`, `fixedWingModel.js`, `wingModels.js`, `engineLabScene.js` and `airfield.js`.
 
-### 6. Phones & Tablets
+### 6. Missions
+Ten missions, each in the aircraft built for the job. Finishing gives one star, beating the time (or landing accuracy) limits gives two or three; best results are kept in the browser.
+
+| Mission | Aircraft | Task |
+| :--- | :--- | :--- |
+| First flight | Quadcopter | Take off, fly through points, hover, land |
+| Building inspection | Quadcopter | Photograph four sides of a building at different heights |
+| FPV race | FPV racer | Two laps through the six hoops in order |
+| Film shoot | Hexacopter | Hold steady in the wind at three camera points |
+| Search and rescue | Hexacopter | Find three people (new places every time) by signal strength |
+| Crop spraying | Agri octocopter | Spray 95% of a field; the tank empties and the drone gets lighter |
+| Reconnaissance | MALE UAV | Circle over three camps |
+| Engine-out landing | MALE UAV | Glide to the runway and stop by the mark |
+| Mapping | Flying wing | Photograph 90% of an area in strips |
+| Delivery | VTOL | Drop cargo on a pad 400 m away and return |
+
+Wind, cargo and air conditions are fixed per mission, so results compare. Missions are plain data in `src/missions/missions.js`; step types live in `src/missions/missionRunner.js`.
+
+### 7. Phones & Tablets
 On touch devices and small windows the side panels become sheets opened from the bottom dock (`Telemetry` / `Setup` / `Chart`), a one-line readout stays on top, and two thumb sticks fly the aircraft. Portrait and landscape both work; the camera re-centres in whatever part of the screen is free, and rendering resolution steps down automatically on slower GPUs.
 
 ## Quick Start
@@ -66,6 +84,8 @@ Run the automated 32-point first-principles physics audit (ISA atmosphere, RK4 v
 ```bash
 node tests/physicsAudit.mjs
 ```
+
+`npm run test:missions` flies every mission headless through the pilot's own inputs, in several winds, to prove that each can be completed.
 
 ## Controls
 

@@ -52,6 +52,7 @@ export class MobileLayout {
       insets.bottom = H - (seen('.mobile-dock')?.top ?? H);
       const panel = seen('.hud-panel');
       const chart = seen('.hud-scope');
+      if (portrait) insets.top = seen('.mission-hud')?.bottom ?? insets.top;
       if (chart && portrait) insets.top = chart.bottom;
       if (panel && portrait) insets.bottom = H - panel.top;
       else if (panel && panel.left < W / 2) insets.left = panel.right;

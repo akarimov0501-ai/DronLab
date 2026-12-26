@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { aircraftById } from './aircraft.js';
 import { EngineLabPhysics } from './physics/engineLabPhysics.js';
 import { DroneScene } from './scene/droneScene.js';
@@ -7,6 +8,11 @@ import { InputManager } from './ui/input.js';
 import { TelemetryChart } from './ui/telemetryChart.js';
 import { LabChart } from './ui/labChart.js';
 import { AircraftPicker } from './ui/aircraftPicker.js';
+import { MissionUI } from './ui/missionUI.js';
+import { MissionScene } from './scene/missionScene.js';
+import { MissionRunner } from './missions/missionRunner.js';
+import { missionById } from './missions/missions.js';
+import { placeForMission } from './missions/startFlight.js';
 import { TouchSticks } from './ui/touchControls.js';
 import { MobileLayout, isTouch } from './ui/mobileLayout.js';
 import { t, setLang, getLang, applyStaticTranslations } from './ui/i18n.js';
@@ -59,6 +65,7 @@ let activeController = null;
 const hasWing = () => craft.family !== 'MULTI';
 const hasRotors = () => craft.family !== 'FIXED';
 const isElectric = () => craft.family === 'MULTI' || craft.spec.energy === 'BATTERY';
+let mission = null; // MissionRunner while a mission is on
 let toastMsg = '';
 let toastTimer = 0;
 
@@ -330,6 +337,7 @@ function refreshDynamicLabels() {
 function applyLanguageUI(lang) {
   setLang(lang);
   picker.render();
+  missionUI.render();
   els.langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
   refreshDynamicLabels();
   syncTopbarHeight();
@@ -414,6 +422,11 @@ function toggleAudio() {
   const on = audio.toggle();
   els.btnAudio.textContent = on ? t('audioOn') : t('audioOff');
   els.btnAudio.classList.toggle('btn-primary', on);
+}
+
+function resetPressed() {
+  if (mission) startMission(mission.plan.id);
+  else resetAircraft();
 }
 
 function resetAircraft() {
@@ -518,9 +531,92 @@ const picker = new AircraftPicker({
   dialog: document.getElementById('craft-picker'),
   button: els.btnCraft,
   onOpen: () => mobile.setSheet(''),
-  onPick: (id) => switchAircraft(id),
+  onPick: flyFree,
 });
-els.btnLab.addEventListener('click', () => switchAircraft('LAB'));
+els.btnLab.addEventListener('click', () => flyFree('LAB'));
+
+// --- MISSIONS ---
+const missionScene = new MissionScene(scene3d.scene, scene3d.gates);
+const missionUI = new MissionUI({
+  onOpen: () => mobile.setSheet(''),
+  onStart: startMission,
+  onLeave: () => flyFree(activeType),
+});
+missionUI.render();
+
+function startMission(id) {
+  const plan = missionById(id);
+  endMission();
+  switchAircraft(plan.craft);
+  mission = new MissionRunner(plan);
+  lockConditions(plan);
+  placeForMission(plan, activeAircraft, activeController);
+  setModeUI(plan.mode ?? 'HOVER');
+  scene3d.clearTrail();
+  scene3d.snapCamera = true;
+  scene3d.freeGates = false;
+  missionScene.begin(mission);
+  missionUI.begin(mission);
+}
+
+function endMission() {
+  if (!mission) return;
+  mission = null;
+  activeController.pad?.set(0, 0, 0);
+  scene3d.freeGates = true;
+  missionScene.clear();
+  missionUI.end();
+  unlockConditions();
+}
+
+// Every attempt is flown in the mission's own weather and with its cargo, so that results compare.
+// The sliders show those values, locked, and get the pilot's own ones back afterwards.
+let ownConditions = null;
+function lockConditions({ wind: [speed, dir, turbulence], payload = 0 }) {
+  ownConditions = new Map();
+  [
+    [els.slWindSpd, speed],
+    [els.slWindDir, dir],
+    [els.slTurb, turbulence * 100],
+    [els.slElev, els.slElev.defaultValue],
+    [els.slTemp, els.slTemp.defaultValue],
+    [els.slPayload, 1.4 * payload],
+    [els.slCogX, 0],
+    [els.slCogZ, 0],
+  ].forEach(([slider, value]) => {
+    ownConditions.set(slider, slider.value);
+    setSlider(slider, value, true);
+  });
+}
+
+function unlockConditions() {
+  ownConditions.forEach((value, slider) => setSlider(slider, value, false));
+}
+
+function setSlider(slider, value, disabled) {
+  slider.value = value;
+  slider.disabled = disabled;
+  slider.dispatchEvent(new Event('input'));
+}
+
+/** Free flight with this aircraft, or the lab; ends the mission if one is running. */
+function flyFree(type) {
+  endMission();
+  switchAircraft(type);
+}
+
+/** Direction to the mission target as seen on screen. */
+function missionGuide() {
+  const { target } = mission.step ?? {};
+  if (!target) return null;
+  const pos = activeAircraft.position;
+  const look = scene3d.camera.getWorldDirection(new THREE.Vector3());
+  const dx = target.x - pos.x;
+  const dz = target.z - pos.z;
+  const turn = Math.atan2(dx, -dz) - Math.atan2(look.x, -look.z);
+  const dy = mission.step.type === 'land' ? 0 : target.y - pos.y;
+  return { turn: Math.atan2(Math.sin(turn), Math.cos(turn)), dist: Math.hypot(dx, dz), dy };
+}
 
 els.tabBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -542,7 +638,7 @@ els.camBtns.forEach((btn) => btn.addEventListener('click', () => setCamUI(btn.da
 
 els.btnTakeoff.addEventListener('click', takeoff);
 els.btnLand.addEventListener('click', land);
-els.btnReset.addEventListener('click', resetAircraft);
+els.btnReset.addEventListener('click', resetPressed);
 els.btnAudio.addEventListener('click', toggleAudio);
 els.btnRecharge.addEventListener('click', () => {
   flights.forEach(({ aircraft }) => (aircraft.refuel ? aircraft.refuel() : aircraft.rechargeBattery()));
@@ -766,7 +862,7 @@ els.slLabTemp.addEventListener('input', (e) => {
 const inputMgr = new InputManager({
   onMode: (m) => activeType !== 'LAB' && setModeUI(m),
   onCycleCamera: cycleCamera,
-  onReset: resetAircraft,
+  onReset: resetPressed,
   onTakeoff: () => activeType !== 'LAB' && takeoff(),
   onLand: () => activeType !== 'LAB' && land(),
   onToggleVectors: () => {
@@ -925,6 +1021,7 @@ function updateFlightHUD() {
   els.valRho.textContent = `${a.airDensity.toFixed(3)} kg/m³`;
   const windSpdLive = a.currentWindVec.length();
   els.valWindLive.textContent = `${windSpdLive.toFixed(1)} m/s${a.inBuildingWake ? ' (Wake)' : ''}`;
+  if (mission?.state === 'RUNNING') missionUI.update(missionGuide());
   els.valGates.textContent = `${scene3d.gatesPassed} / ${scene3d.gates.length}`;
 
   els.miniAlt.textContent = `${alt.toFixed(1)}m`;
@@ -1098,6 +1195,10 @@ function animate(now) {
     } else {
       const cmds = activeController.update(activeAircraft, stickInput, FIXED_DT);
       activeAircraft.step(FIXED_DT, cmds);
+      if (mission) {
+        const event = mission.update(activeAircraft, activeController, FIXED_DT);
+        if (event === 'DONE' || event === 'FAILED') missionUI.finish();
+      }
     }
     accumulator -= FIXED_DT;
   }
@@ -1112,6 +1213,7 @@ function animate(now) {
       engineLab.engineType === 'TURBOPROP'
     );
   } else {
+    missionScene.update(activeAircraft, frameDt);
     scene3d.update(activeAircraft, activeController, frameDt);
     const { spec, tone } = craft;
     const a = activeAircraft;

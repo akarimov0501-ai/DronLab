@@ -54,6 +54,7 @@
     <div class="top-controls">
       <div class="segmented aircraft-seg" id="aircraft-selector">
         <button id="btn-craft" class="active" aria-haspopup="dialog" aria-expanded="false" aria-controls="craft-picker"><span id="craft-name">MALE UAV</span></button>
+        <button id="btn-mission" aria-haspopup="dialog" aria-expanded="false" aria-controls="mission-picker" data-i18n="btnMission">MISSIYALAR</button>
         <button id="btn-lab" data-aircraft="LAB" data-i18n="acLab">DVIGATEL LAB</button>
       </div>
 
@@ -103,6 +104,23 @@
 
   <!-- Aircraft picker, filled from src/aircraft.js -->
   <div id="craft-picker" class="craft-picker hidden" role="dialog"></div>
+
+  <!-- Missions: menu, objective panel, result (filled by src/ui/missionUI.js) -->
+  <div id="mission-picker" class="craft-picker hidden" role="dialog"></div>
+  <section id="mission-hud" class="mission-hud hidden">
+    <div class="mission-row">
+      <strong id="mission-name"></strong>
+      <span id="mission-step"></span>
+      <span id="mission-time">0:00.0</span>
+      <button id="mission-exit" class="mission-x" aria-label="Exit">✕</button>
+    </div>
+    <div class="mission-row">
+      <span id="mission-goal" class="mission-goal" aria-live="polite"></span>
+      <span id="mission-guide" class="mission-guide"><svg id="mission-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 19-8-5-8 5z"/></svg><b id="mission-range"></b></span>
+    </div>
+    <div class="mission-progress"><div id="mission-bar"></div></div>
+  </section>
+  <div id="mission-result" class="mission-result hidden" role="dialog" aria-live="polite"></div>
 
   <!-- Left Telemetry Panel (Flight Mode) -->
   <aside class="hud-panel hud-left flight-only">
