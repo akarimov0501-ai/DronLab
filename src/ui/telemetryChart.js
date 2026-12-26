@@ -7,6 +7,13 @@ export class TelemetryChart {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    // Draw in CSS-sized units on a denser backing store so text stays sharp on phones
+    this.width = canvas.width;
+    this.height = canvas.height;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = Math.round(this.width * dpr);
+    canvas.height = Math.round(this.height * dpr);
+    this.ctx.scale(canvas.width / this.width, canvas.height / this.height);
     this.mode = 'ALT'; // 'ALT' | 'PID' | 'MOTORS' | 'POWER'
     this.maxSamples = 200; // 10 seconds at 20Hz
 
@@ -136,8 +143,8 @@ export class TelemetryChart {
 
   render() {
     const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const w = this.width;
+    const h = this.height;
 
     ctx.clearRect(0, 0, w, h);
 

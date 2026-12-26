@@ -24,6 +24,10 @@ export const TRANSLATIONS = {
     btnTakeoff: 'Uchish [T]',
     btnLand: "Qo'nish [L]",
     btnReset: 'Reset [R]',
+    btnFullscreen: "To'liq ekran",
+    dockTelemetry: 'Telemetriya',
+    dockConfig: 'Sozlash',
+    dockChart: 'Grafik',
     audioOff: "Ovoz: O'chiq",
     audioOn: 'Ovoz: Yoqiq',
     gatesTitle: 'HALQALAR',
@@ -230,6 +234,10 @@ export const TRANSLATIONS = {
     btnTakeoff: 'Взлёт [T]',
     btnLand: 'Посадка [L]',
     btnReset: 'Сброс [R]',
+    btnFullscreen: 'Полный экран',
+    dockTelemetry: 'Телеметрия',
+    dockConfig: 'Настройки',
+    dockChart: 'График',
     audioOff: 'Звук: Выкл',
     audioOn: 'Звук: Вкл',
     gatesTitle: 'ВОРОТА',
@@ -430,6 +438,10 @@ export const TRANSLATIONS = {
     btnTakeoff: 'Takeoff [T]',
     btnLand: 'Land [L]',
     btnReset: 'Reset [R]',
+    btnFullscreen: 'Full screen',
+    dockTelemetry: 'Telemetry',
+    dockConfig: 'Setup',
+    dockChart: 'Chart',
     audioOff: 'Audio: Off',
     audioOn: 'Audio: On',
     gatesTitle: 'GATES',
@@ -646,10 +658,13 @@ export function t(key, params = null) {
   return str;
 }
 
+// Touch devices have no keyboard: drop shortcut suffixes such as "[T]"
+const hideShortcuts = window.matchMedia('(pointer: coarse)').matches;
+
 export function applyStaticTranslations() {
   document.title = t('pageTitle');
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.dataset.i18n;
-    if (key) el.textContent = t(key);
+    if (key) el.textContent = hideShortcuts ? t(key).replace(/ \[\w\]$/, '') : t(key);
   });
 }

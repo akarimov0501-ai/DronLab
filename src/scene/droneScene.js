@@ -1,11 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { DRONE_SPECS, MOTOR_CONFIG } from '../physics/dronePhysics.js';
+import { DRONE_SPECS } from '../physics/dronePhysics.js';
 import { FIXED_WING_SPECS } from '../physics/fixedWingPhysics.js';
 import { createFixedWingModel } from './fixedWingModel.js';
+import { createQuadModel } from './quadModel.js';
+import { buildAirfield } from './airfield.js';
+import { dotTexture } from './shapes.js';
+import { fitCamera, renderQuality } from './viewport.js';
+
+const FOG_COLOR = 0xbfd6ea;
 
 export class DroneScene {
-  constructor(container) {
+  constructor(container, { touch = false } = {}) {
+    this.quality = renderQuality(touch);
     this.container = container;
     this.aircraftType = 'QUADCOPTER'; // 'QUADCOPTER' | 'FIXED_WING'
     this.cameraMode = 'CHASE'; // 'CHASE' | 'FPV' | 'ORBIT' | 'GROUND'
@@ -14,7 +21,7 @@ export class DroneScene {
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.quality.pixelRatio);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -24,8 +31,8 @@ export class DroneScene {
 
     // Scene & Atmospheric Sky
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x9dc2e6);
-    this.scene.fog = new THREE.FogExp2(0xa8c8e8, 0.0014);
+    this.scene.background = new THREE.Color(FOG_COLOR);
+    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0017);
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(
@@ -41,7 +48,7 @@ export class DroneScene {
     this.orbitControls.enableDamping = true;
     this.orbitControls.dampingFactor = 0.07;
     this.orbitControls.maxPolarAngle = Math.PI * 0.49;
-    this.orbitControls.minDistance = 0.7;
+    this.orbitControls.minDistance = 0.45;
     this.orbitControls.maxDistance = 60;
     this.orbitControls.enabled = false;
 
@@ -52,23 +59,19 @@ export class DroneScene {
     this._setupLighting();
 
     // Environment & Proving Ground
-    this.obstacles = [];
-    this.gates = [];
     this.gatesPassed = 0;
-    this.radarDish = null;
-    this.windsockPivot = null;
-    this.windsockCone = null;
-    this._buildProvingGround();
+    this.airfield = buildAirfield(this.scene);
+    this.obstacles = this.airfield.obstacles;
+    this.gates = this.airfield.gates;
+    this.radarDish = this.airfield.radarDish;
+    this.windsockPivot = this.airfield.windsockPivot;
+    this.windsockCone = this.airfield.windsockCone;
 
     // Wind particles & Rotor Downwash dust
     this._buildWindParticles();
     this._buildDownwashParticles();
 
-    // Drone 3D mesh, Payload pod, & Rotor references
-    this.propMeshes = [];
-    this.blurDiscs = [];
-    this.thrustArrows = [];
-    this.payloadMesh = null;
+    // Quadcopter 3D model + per-motor thrust arrows
     this._buildDroneModel();
 
     // MQ-9-Class Fixed-Wing MALE UAV 3D Model
@@ -154,391 +157,79 @@ export class DroneScene {
     this.groundTargetRing = new THREE.Mesh(ringGeo, ringMat);
     this.groundTargetRing.position.y = 0.02;
     this.scene.add(this.groundTargetRing);
-
-    window.addEventListener('resize', () => this.onResize());
   }
 
   _setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x4b5563, 0.85);
-    this.scene.add(hemi);
+    this.scene.add(new THREE.HemisphereLight(0xdcecff, 0x6b7458, 0.85));
 
-    const sun = new THREE.DirectionalLight(0xfffbeb, 1.95);
-    sun.position.set(55, 82, 42);
+    // The shadow frustum travels with the aircraft so shadows stay sharp anywhere on the field
+    const sun = new THREE.DirectionalLight(0xfff2dc, 2.5);
+    this.sunOffset = new THREE.Vector3(55, 82, 42);
+    sun.position.copy(this.sunOffset);
     sun.castShadow = true;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    sun.shadow.mapSize.set(this.quality.shadowMap, this.quality.shadowMap);
     sun.shadow.camera.near = 5;
     sun.shadow.camera.far = 260;
-    const d = 85;
+    const d = 62;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0004;
-    this.scene.add(sun);
+    sun.shadow.bias = -0.0003;
+    sun.shadow.normalBias = 0.02;
+    this.scene.add(sun, sun.target);
+    this.sun = sun;
 
-    // Realistic atmospheric sky dome
-    const skyGeo = new THREE.SphereGeometry(1200, 32, 18);
-    const skyCanvas = document.createElement('canvas');
-    skyCanvas.width = 16;
-    skyCanvas.height = 256;
-    const ctx = skyCanvas.getContext('2d');
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, '#172554');
-    grad.addColorStop(0.28, '#2563eb');
-    grad.addColorStop(0.48, '#60a5fa');
-    grad.addColorStop(0.62, '#bae6fd');
-    grad.addColorStop(0.75, '#e2e8f0');
-    grad.addColorStop(1.0, '#cbd5e1');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 16, 256);
-    const skyTex = new THREE.CanvasTexture(skyCanvas);
-    this.scene.add(
-      new THREE.Mesh(
-        skyGeo,
-        new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
-      )
-    );
-  }
-
-  _buildProvingGround() {
-    // 1. Airfield turf ground with subtle meter survey grid
-    const gCanvas = document.createElement('canvas');
-    gCanvas.width = 512;
-    gCanvas.height = 512;
-    const gctx = gCanvas.getContext('2d');
-    gctx.fillStyle = '#475b3e';
-    gctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 1200; i++) {
-      gctx.fillStyle =
-        i % 3 === 0
-          ? 'rgba(89, 108, 72, 0.35)'
-          : i % 3 === 1
-          ? 'rgba(60, 77, 50, 0.35)'
-          : 'rgba(115, 108, 82, 0.16)';
-      gctx.fillRect(Math.random() * 512, Math.random() * 512, 10 + Math.random() * 14, 10);
-    }
-    gctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    gctx.lineWidth = 1.5;
-    for (let p = 0; p <= 512; p += 64) {
-      gctx.beginPath();
-      gctx.moveTo(p, 0);
-      gctx.lineTo(p, 512);
-      gctx.stroke();
-      gctx.beginPath();
-      gctx.moveTo(0, p);
-      gctx.lineTo(512, p);
-      gctx.stroke();
-    }
-    const groundTex = new THREE.CanvasTexture(gCanvas);
-    groundTex.wrapS = THREE.RepeatWrapping;
-    groundTex.wrapT = THREE.RepeatWrapping;
-    groundTex.repeat.set(160, 160);
-    groundTex.anisotropy = 8;
-
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(1600, 1600),
-      new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.94, metalness: 0.02 })
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-
-    // 2. Concrete Flight-Test Apron (18m x 18m around origin)
-    const apronCanvas = document.createElement('canvas');
-    apronCanvas.width = 512;
-    apronCanvas.height = 512;
-    const actx = apronCanvas.getContext('2d');
-    actx.fillStyle = '#475569';
-    actx.fillRect(0, 0, 512, 512);
-    // Concrete expansion joints
-    actx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
-    actx.lineWidth = 3;
-    for (let p = 0; p <= 512; p += 128) {
-      actx.beginPath();
-      actx.moveTo(p, 0);
-      actx.lineTo(p, 512);
-      actx.stroke();
-      actx.beginPath();
-      actx.moveTo(0, p);
-      actx.lineTo(512, p);
-      actx.stroke();
-    }
-    // Yellow safety perimeter border
-    actx.strokeStyle = '#eab308';
-    actx.lineWidth = 10;
-    actx.strokeRect(18, 18, 476, 476);
-    const apronTex = new THREE.CanvasTexture(apronCanvas);
-    apronTex.anisotropy = 8;
-
-    const apron = new THREE.Mesh(
-      new THREE.BoxGeometry(16, 0.03, 16),
-      new THREE.MeshStandardMaterial({ map: apronTex, roughness: 0.85, metalness: 0.05 })
-    );
-    apron.position.set(0, 0.005, 0);
-    apron.receiveShadow = true;
-    this.scene.add(apron);
-
-    // 3. Asphalt UAV Test Runway running North-South (X = -16, Z = -60..+40)
-    const rwyCanvas = document.createElement('canvas');
-    rwyCanvas.width = 256;
-    rwyCanvas.height = 1024;
-    const rctx = rwyCanvas.getContext('2d');
-    rctx.fillStyle = '#1e293b';
-    rctx.fillRect(0, 0, 256, 1024);
-    // Edge stripes
-    rctx.fillStyle = '#e2e8f0';
-    rctx.fillRect(14, 0, 6, 1024);
-    rctx.fillRect(236, 0, 6, 1024);
-    // Dashed centerline
-    for (let y = 80; y < 944; y += 64) {
-      rctx.fillRect(123, y, 10, 34);
-    }
-    // Threshold piano keys
-    for (let x = 32; x <= 204; x += 24) {
-      rctx.fillRect(x, 18, 12, 46);
-      rctx.fillRect(x, 960, 12, 46);
-    }
-    const rwyTex = new THREE.CanvasTexture(rwyCanvas);
-    rwyTex.anisotropy = 8;
-
-    const runway = new THREE.Mesh(
-      new THREE.BoxGeometry(13, 0.03, 260),
-      new THREE.MeshStandardMaterial({ map: rwyTex, roughness: 0.88 })
-    );
-    runway.position.set(-15, 0.006, -20);
-    runway.receiveShadow = true;
-    this.scene.add(runway);
-
-    // Taxiway connector from Apron to Runway
-    const taxi = new THREE.Mesh(
-      new THREE.BoxGeometry(5, 0.028, 5),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88 })
-    );
-    taxi.position.set(-9, 0.005, 0);
-    taxi.receiveShadow = true;
-    this.scene.add(taxi);
-
-    // 4. Precision Helipad 'H' at (0, 0, 0) + 4 Corner Beacon Lights
-    const padCanvas = document.createElement('canvas');
-    padCanvas.width = 512;
-    padCanvas.height = 512;
-    const pctx = padCanvas.getContext('2d');
-    pctx.fillStyle = '#273449';
-    pctx.fillRect(0, 0, 512, 512);
-    pctx.strokeStyle = '#facc15';
-    pctx.lineWidth = 20;
-    pctx.beginPath();
-    pctx.arc(256, 256, 212, 0, Math.PI * 2);
-    pctx.stroke();
-    pctx.fillStyle = '#f8fafc';
-    pctx.fillRect(156, 122, 44, 268);
-    pctx.fillRect(312, 122, 44, 268);
-    pctx.fillRect(156, 232, 200, 48);
-
-    const helipad = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.1, 3.25, 0.04, 48),
-      new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(padCanvas), roughness: 0.72 })
-    );
-    helipad.position.y = 0.015;
-    helipad.receiveShadow = true;
-    this.scene.add(helipad);
-
-    // Illuminated perimeter pad lights & safety cones
-    const coneMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.5 });
-    const beaconMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-    [
-      [-7.4, -7.4],
-      [7.4, -7.4],
-      [-7.4, 7.4],
-      [7.4, 7.4],
-    ].forEach(([cx, cz]) => {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.5, 12), coneMat);
-      cone.position.set(cx, 0.26, cz);
-      cone.castShadow = true;
-      this.scene.add(cone);
+    // Sky dome. Fog is applied after tone mapping, so the sky skips tone mapping too:
+    // that keeps the horizon exactly FOG_COLOR and the ground fades into it without a seam
+    const sunDir = this.sunOffset.clone().normalize();
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      toneMapped: false,
+      uniforms: {
+        zenith: { value: new THREE.Color(0x2f6fb8) },
+        horizon: { value: new THREE.Color(FOG_COLOR) },
+        sunDir: { value: sunDir },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform vec3 zenith, horizon, sunDir;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = max(d.y, 0.0);
+          vec3 c = mix(horizon, zenith, 1.0 - exp(-h * 3.2));
+          float s = max(dot(d, sunDir), 0.0);
+          c += vec3(1.0, 0.86, 0.62) * (pow(s, 24.0) * 0.18 + pow(s, 1800.0) * 6.0);
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }`,
     });
-    for (let a = 0; a < 8; a++) {
-      const ang = (a * Math.PI * 2) / 8;
-      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.07, 10), beaconMat);
-      b.position.set(Math.cos(ang) * 3.45, 0.04, Math.sin(ang) * 3.45);
-      this.scene.add(b);
-    }
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1200, 48, 24), skyMat);
+    this.sky.frustumCulled = false;
+    this.scene.add(this.sky);
 
-    // 5. Physical Animated Windsock on Mast at (6.8, 0, -5.8)
-    const mastMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.5 });
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 5.2, 12), mastMat);
-    mast.position.set(6.8, 2.6, -5.8);
-    mast.castShadow = true;
-    this.scene.add(mast);
-
-    this.windsockPivot = new THREE.Group();
-    this.windsockPivot.position.set(6.8, 5.1, -5.8);
-    this.scene.add(this.windsockPivot);
-
-    // Striped orange/white fabric texture
-    const wsCanvas = document.createElement('canvas');
-    wsCanvas.width = 64;
-    wsCanvas.height = 256;
-    const wctx = wsCanvas.getContext('2d');
-    for (let s = 0; s < 5; s++) {
-      wctx.fillStyle = s % 2 === 0 ? '#f97316' : '#f8fafc';
-      wctx.fillRect(0, s * 51.2, 64, 52);
-    }
-    const wsGeo = new THREE.CylinderGeometry(0.11, 0.28, 1.85, 16, 1, true);
-    wsGeo.translate(0, 0.925, 0);
-    wsGeo.rotateX(-Math.PI / 2); // Point along -Z by default (matches windDirDeg=0!)
-    const wsMat = new THREE.MeshStandardMaterial({
-      map: new THREE.CanvasTexture(wsCanvas),
-      side: THREE.DoubleSide,
-      roughness: 0.75,
-    });
-    this.windsockCone = new THREE.Mesh(wsGeo, wsMat);
-    this.windsockCone.castShadow = true;
-    this.windsockPivot.add(this.windsockCone);
-
-    // 6. UAV Flight-Test Hangar & Control Tower + Rotating Telemetry Radar
-    const hangarMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.25 });
-    const hangar = new THREE.Mesh(new THREE.BoxGeometry(16, 7.5, 12), hangarMat);
-    hangar.position.set(22, 3.75, -18);
-    hangar.castShadow = true;
-    hangar.receiveShadow = true;
-    this.scene.add(hangar);
-    this.obstacles.push({ type: 'box', x: 22, z: -18, w: 16, d: 12, h: 7.5 });
-
-    // Hangar door detail
-    const door = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 5.2, 8.5),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.4 })
+    // Image-based light from the same sky + a grass-coloured floor; metals need it to look like metal
+    const env = new THREE.Scene();
+    const envSky = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), skyMat);
+    const envGround = new THREE.Mesh(
+      new THREE.CircleGeometry(49, 32).rotateX(-Math.PI / 2).translate(0, -1.5, 0),
+      new THREE.MeshBasicMaterial({ color: 0x6f7a5c })
     );
-    door.position.set(13.95, 2.6, -18);
-    this.scene.add(door);
-
-    // Control Tower attached to Hangar
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 13, 5), hangarMat);
-    tower.position.set(17, 6.5, -10);
-    tower.castShadow = true;
-    tower.receiveShadow = true;
-    this.scene.add(tower);
-    this.obstacles.push({ type: 'box', x: 17, z: -10, w: 5, d: 5, h: 13 });
-
-    // Glass observation deck
-    const glass = new THREE.Mesh(
-      new THREE.BoxGeometry(5.2, 2.2, 5.2),
-      new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        roughness: 0.1,
-        metalness: 0.85,
-        opacity: 0.75,
-        transparent: true,
-      })
-    );
-    glass.position.set(17, 11.4, -10);
-    this.scene.add(glass);
-
-    // Rotating telemetry radar dish on top of control tower
-    this.radarDish = new THREE.Group();
-    this.radarDish.position.set(17, 13.8, -10);
-    const dishBase = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.35, 1.2, 10), mastMat);
-    const dishBar = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.35, 0.25), mastMat);
-    dishBar.position.y = 0.65;
-    this.radarDish.add(dishBase, dishBar);
-    this.scene.add(this.radarDish);
-
-    // Additional wind-wake test buildings (blocks wind and creates real wake turbulence!)
-    const extraBuildings = [
-      { x: -29, z: -26, w: 8, d: 8, h: 14, color: 0x475569 },
-      { x: -30, z: 12, w: 9, d: 8, h: 10, color: 0x64748b },
-      { x: 25, z: 16, w: 7, d: 11, h: 16, color: 0x475569 },
-      { x: 0, z: -50, w: 16, d: 8, h: 24, color: 0x1e293b },
-    ];
-    extraBuildings.forEach((b) => {
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(b.w, b.h, b.d),
-        new THREE.MeshStandardMaterial({ color: b.color, roughness: 0.7, metalness: 0.15 })
-      );
-      mesh.position.set(b.x, b.h / 2, b.z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.scene.add(mesh);
-
-      const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(b.w - 0.6, 0.06, b.d - 0.6),
-        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 })
-      );
-      roof.position.set(b.x, b.h + 0.03, b.z);
-      roof.receiveShadow = true;
-      this.scene.add(roof);
-
-      this.obstacles.push({ type: 'box', ...b });
-    });
-
-    // 7. Vertical Altitude Calibration Mast (each color segment = 2.5m, total 30m!)
-    const redMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5 });
-    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 });
-    for (let seg = 0; seg < 12; seg++) {
-      const cyl = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.14, 2.5, 12),
-        seg % 2 === 0 ? redMat : whiteMat
-      );
-      cyl.position.set(9.2, 1.25 + seg * 2.5, -2.5);
-      cyl.castShadow = true;
-      this.scene.add(cyl);
-    }
-
-    // 8. FPV Precision Test Gates (6 glowing hoops)
-    const gateDefs = [
-      { x: 0, y: 4.5, z: -14, rotY: 0 },
-      { x: 9, y: 6.0, z: -26, rotY: -0.45 },
-      { x: 14, y: 5.0, z: -2, rotY: -1.5 },
-      { x: 10, y: 4.0, z: 12, rotY: -2.4 },
-      { x: -10, y: 5.5, z: 9, rotY: 2.3 },
-      { x: -12, y: 4.5, z: -9, rotY: 0.65 },
-    ];
-    const gateMat = new THREE.MeshStandardMaterial({
-      color: 0x0ea5e9,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.45,
-      roughness: 0.35,
-      metalness: 0.5,
-    });
-    const gatePassMat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      emissive: 0x16a34a,
-      emissiveIntensity: 0.65,
-      roughness: 0.35,
-      metalness: 0.5,
-    });
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
-
-    gateDefs.forEach((g, idx) => {
-      const group = new THREE.Group();
-      group.position.set(g.x, g.y, g.z);
-      group.rotation.y = g.rotY;
-
-      const torus = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.14, 14, 40), gateMat.clone());
-      torus.castShadow = true;
-      group.add(torus);
-
-      const poleH = g.y - 2.0;
-      if (poleH > 0.2) {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, poleH, 10), poleMat);
-        pole.position.y = -2.0 - poleH / 2;
-        pole.castShadow = true;
-        group.add(pole);
-      }
-
-      this.scene.add(group);
-      this.gates.push({
-        id: idx,
-        position: new THREE.Vector3(g.x, g.y, g.z),
-        radius: 2.0,
-        torus,
-        passed: false,
-        cooldown: 0,
-        passMat: gatePassMat,
-      });
-    });
+    env.add(envSky, envGround);
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(env, 0.02).texture;
+    this.scene.environmentIntensity = 0.75;
+    pmrem.dispose();
+    envSky.geometry.dispose();
+    envGround.geometry.dispose();
+    envGround.material.dispose();
   }
 
   _buildWindParticles() {
@@ -554,6 +245,8 @@ export class DroneScene {
     const mat = new THREE.PointsMaterial({
       color: 0xe0f2fe,
       size: 0.13,
+      map: dotTexture(),
+      depthWrite: false,
       transparent: true,
       opacity: 0.5,
     });
@@ -578,6 +271,7 @@ export class DroneScene {
     const mat = new THREE.PointsMaterial({
       color: 0xd6d3d1,
       size: 0.22,
+      map: dotTexture(),
       transparent: true,
       opacity: 0.0,
       depthWrite: false,
@@ -623,155 +317,11 @@ export class DroneScene {
   }
 
   _buildDroneModel() {
-    this.droneGroup = new THREE.Group();
+    this.quad = createQuadModel();
+    this.droneGroup = this.quad.root;
     this.scene.add(this.droneGroup);
-
-    const carbonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.45 });
-    const accentMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.3, metalness: 0.6 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.85 });
-    const copperMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.8 });
-    const batteryMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.2 });
-
-    const lowerPlate = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.012, 0.2), carbonMat);
-    lowerPlate.castShadow = true;
-    this.droneGroup.add(lowerPlate);
-
-    const upperPlate = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.01, 0.19), carbonMat);
-    upperPlate.position.y = 0.036;
-    upperPlate.castShadow = true;
-    this.droneGroup.add(upperPlate);
-
-    // Flight Controller PCB + GPS Mast on top
-    const fcBoard = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.016, 0.08),
-      new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.5 })
-    );
-    fcBoard.position.y = 0.018;
-    this.droneGroup.add(fcBoard);
-
-    // GPS Puck Antenna
-    const gpsStem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.06, 8), carbonMat);
-    gpsStem.position.set(0, 0.068, -0.07);
-    const gpsPuck = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 16), carbonMat);
-    gpsPuck.position.set(0, 0.1, -0.07);
-    this.droneGroup.add(gpsStem, gpsPuck);
-
-    // 4S LiPo Battery Pack
-    const battery = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.044, 0.135), batteryMat);
-    battery.position.set(0, 0.063, 0.015);
-    battery.castShadow = true;
-    this.droneGroup.add(battery);
-
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.048, 0.025), accentMat);
-    strap.position.set(0, 0.063, 0.015);
-    this.droneGroup.add(strap);
-
-    // Dynamic Underslung Payload Pod (scales & shifts with payloadMass and CoG!)
-    this.payloadMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.095, 0.055, 0.11),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.35 })
-    );
-    this.payloadMesh.position.set(0, -0.042, 0);
-    this.payloadMesh.castShadow = true;
-    this.payloadMesh.visible = false;
-    this.droneGroup.add(this.payloadMesh);
-
-    // Front FPV Camera
-    const camHousing = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.036, 0.036), carbonMat);
-    camHousing.position.set(0, 0.024, -0.105);
-    this.droneGroup.add(camHousing);
-
-    const camLens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.013, 0.015, 0.018, 16),
-      new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.1, metalness: 0.9 })
-    );
-    camLens.rotation.x = Math.PI / 2;
-    camLens.position.set(0, 0.024, -0.126);
-    this.droneGroup.add(camLens);
-
-    // Landing skids
-    [-0.085, 0.085].forEach((xPos) => {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.22, 8), carbonMat);
-      rail.rotation.x = Math.PI / 2;
-      rail.position.set(xPos, -DRONE_SPECS.skidHeight + 0.006, 0);
-      rail.castShadow = true;
-      this.droneGroup.add(rail);
-
-      [-0.065, 0.065].forEach((zPos) => {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.095, 8), carbonMat);
-        leg.position.set(xPos * 0.82, -DRONE_SPECS.skidHeight / 2, zPos);
-        leg.rotation.z = xPos > 0 ? 0.22 : -0.22;
-        leg.castShadow = true;
-        this.droneGroup.add(leg);
-      });
-    });
-
-    // 4 Arms, Brushless Motors, Propellers, LEDs & Thrust Vectors
-    const armLen = DRONE_SPECS.armLength;
-    MOTOR_CONFIG.forEach((cfg) => {
-      const angle = Math.atan2(cfg.z, cfg.x);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.014, 0.024), carbonMat);
-      arm.position.set(cfg.x / 2, 0.005, cfg.z / 2);
-      arm.rotation.y = -angle;
-      arm.castShadow = true;
-      this.droneGroup.add(arm);
-
-      const motorGroup = new THREE.Group();
-      motorGroup.position.set(cfg.x, 0.02, cfg.z);
-      this.droneGroup.add(motorGroup);
-
-      const stator = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.016, 16), copperMat);
-      motorGroup.add(stator);
-
-      const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.023, 0.022, 18), metalMat);
-      bell.position.y = 0.012;
-      bell.castShadow = true;
-      motorGroup.add(bell);
-
-      const isFront = cfg.z < 0;
-      const led = new THREE.Mesh(
-        new THREE.SphereGeometry(0.012, 10, 10),
-        new THREE.MeshBasicMaterial({ color: isFront ? 0x22c55e : 0xef4444 })
-      );
-      led.position.y = -0.014;
-      motorGroup.add(led);
-
-      const propGroup = new THREE.Group();
-      propGroup.position.y = 0.03;
-      const propColor = isFront ? 0x38bdf8 : 0xf97316;
-      const bladeMat = new THREE.MeshStandardMaterial({ color: propColor, roughness: 0.35, metalness: 0.2 });
-
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.014, 12), metalMat);
-      propGroup.add(hub);
-
-      const propR = DRONE_SPECS.propRadius;
-      for (let b = 0; b < 3; b++) {
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(propR, 0.003, 0.022), bladeMat);
-        const bAngle = (b * Math.PI * 2) / 3;
-        blade.position.set(Math.cos(bAngle) * (propR / 2), 0, Math.sin(bAngle) * (propR / 2));
-        blade.rotation.y = -bAngle;
-        blade.rotation.x = cfg.spin * 0.22;
-        propGroup.add(blade);
-      }
-      motorGroup.add(propGroup);
-      this.propMeshes.push(propGroup);
-
-      const blurDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(propR, 28),
-        new THREE.MeshBasicMaterial({
-          color: propColor,
-          transparent: true,
-          opacity: 0.0,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      blurDisc.rotation.x = -Math.PI / 2;
-      blurDisc.position.y = 0.031;
-      motorGroup.add(blurDisc);
-      this.blurDiscs.push(blurDisc);
-
-      const tArrow = new THREE.ArrowHelper(
+    this.thrustArrows = this.quad.rotors.map(({ motor }) => {
+      const arrow = new THREE.ArrowHelper(
         new THREE.Vector3(0, 1, 0),
         new THREE.Vector3(0, 0.04, 0),
         0.5,
@@ -779,8 +329,8 @@ export class DroneScene {
         0.12,
         0.06
       );
-      motorGroup.add(tArrow);
-      this.thrustArrows.push(tArrow);
+      motor.add(arrow);
+      return arrow;
     });
   }
 
@@ -797,7 +347,7 @@ export class DroneScene {
       this.orbitControls.target.copy(targetPos);
       this.camera.position
         .copy(targetPos)
-        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(1.6, 1.1, 1.8));
+        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(0.85, 0.55, 0.95));
       this.orbitControls.update();
     }
   }
@@ -811,7 +361,7 @@ export class DroneScene {
       this.orbitControls.target.copy(targetPos);
       this.camera.position
         .copy(targetPos)
-        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(1.6, 1.1, 1.8));
+        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(0.85, 0.55, 0.95));
       this.orbitControls.update();
     }
   }
@@ -892,22 +442,9 @@ export class DroneScene {
       this.droneGroup.position.copy(aircraft.position);
       this.droneGroup.quaternion.copy(aircraft.quaternion);
 
-      if (this.payloadMesh) {
-        this.payloadMesh.visible = aircraft.payloadMass > 0.02;
-        if (this.payloadMesh.visible) {
-          const sc = 0.7 + aircraft.payloadMass * 0.45;
-          this.payloadMesh.scale.set(sc, sc, sc);
-          this.payloadMesh.position.set(aircraft.cogOffsetX * 1.8, -0.042, aircraft.cogOffsetZ * 1.8);
-        }
-      }
+      this.quad.updateVisuals(aircraft, dt);
 
       for (let i = 0; i < 4; i++) {
-        const omega = aircraft.motorOmega[i];
-        const spin = MOTOR_CONFIG[i].spin;
-        this.propMeshes[i].rotation.y += -spin * Math.min(omega, 140) * dt;
-        const rpmRatio = Math.min(1, omega / DRONE_SPECS.maxOmegaNom);
-        this.blurDiscs[i].material.opacity = rpmRatio > 0.18 ? (rpmRatio - 0.18) * 0.42 : 0;
-
         const t = aircraft.motorThrust[i];
         totalThrust += t;
         const arrow = this.thrustArrows[i];
@@ -1046,16 +583,38 @@ export class DroneScene {
       }
     }
 
-    // 11. Camera & Render
+    // 11. Camera, camera-following sky/ground & shadow frustum, render
     this._updateCamera(aircraft, dt);
+    this._followView(aircraft);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  _followView(aircraft) {
+    const cam = this.camera.position;
+    this.sky.position.copy(cam);
+    this.airfield.followCamera(cam);
+
+    // Step the shadow frustum in whole metres so static shadow edges do not shimmer
+    this.sun.target.position.set(
+      Math.round(aircraft.position.x / 4) * 4,
+      0,
+      Math.round(aircraft.position.z / 4) * 4
+    );
+    this.sun.position.copy(this.sun.target.position).add(this.sunOffset);
+
+    // A larger near plane for the bigger aircraft buys depth precision on the runway markings
+    const near = this.aircraftType === 'FIXED_WING' ? 0.12 : 0.04;
+    if (this.camera.near !== near) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   _updateCamera(aircraft, dt) {
     const isFW = this.aircraftType === 'FIXED_WING';
     if (this.cameraMode === 'FPV') {
       // Quadcopter nose camera OR MALE UAV under-chin EO/IR Gimbal Turret view!
-      const localOff = isFW ? new THREE.Vector3(0, -0.24, -1.62) : new THREE.Vector3(0, 0.035, -0.135);
+      const localOff = isFW ? new THREE.Vector3(0, -0.24, -1.75) : new THREE.Vector3(0, 0.014, -0.14);
       const camOffset = localOff.applyQuaternion(aircraft.quaternion);
       this.camera.position.copy(aircraft.position).add(camOffset);
       const tiltRad = isFW ? (-4 * Math.PI) / 180 : (10 * Math.PI) / 180;
@@ -1065,7 +624,7 @@ export class DroneScene {
       const euler = new THREE.Euler().setFromQuaternion(aircraft.quaternion, 'YXZ');
       const yawOnly = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), euler.y);
 
-      const idealOffset = (isFW ? new THREE.Vector3(0, 2.5, 8.8) : new THREE.Vector3(0, 1.35, 3.4)).applyQuaternion(
+      const idealOffset = (isFW ? new THREE.Vector3(0, 2.5, 8.8) : new THREE.Vector3(0, 0.95, 2.2)).applyQuaternion(
         yawOnly
       );
       const idealPos = aircraft.position.clone().add(idealOffset);
@@ -1075,7 +634,7 @@ export class DroneScene {
       this.chasePos.lerp(idealPos, smooth);
       this.camera.position.copy(this.chasePos);
 
-      const lookOffset = (isFW ? new THREE.Vector3(0, 0.2, -3.5) : new THREE.Vector3(0, 0.25, -1.2)).applyQuaternion(
+      const lookOffset = (isFW ? new THREE.Vector3(0, 0.2, -3.5) : new THREE.Vector3(0, 0.18, -1.2)).applyQuaternion(
         yawOnly
       );
       const lookTarget = aircraft.position.clone().add(lookOffset);
@@ -1093,11 +652,12 @@ export class DroneScene {
     }
   }
 
-  onResize() {
-    const w = this.container.clientWidth;
-    const h = this.container.clientHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+  /** Refits the camera to the container; `insets` are the screen edges covered by UI. */
+  layout(insets) {
+    fitCamera(this.camera, this.container.clientWidth, this.container.clientHeight, {
+      baseFov: 60,
+      minHorizontalFov: 46,
+      insets,
+    });
   }
 }

@@ -13,7 +13,7 @@ Interactive browser-based 3D aerospace flight dynamics simulator and static dyna
 ### 2. Fixed-Wing MALE UAV (`MALE UAV`)
 - **MQ-9-Class Aerodynamics:** 6.4 m high-aspect-ratio wing ($AR = 16.5$), airfoil Lift/Drag polars vs Angle of Attack (AoA), smooth post-stall drop-off (`>15°`), wing ground effect, momentum-power airspeed thrust lapse, pusher prop torque, and retractable tricycle landing gear with realistic asphalt rolling resistance ($\mu_r = 0.025$).
 - **Autopilot & Flight Modes:** `AUTO` (autonomous runway takeoff roll, rotation, gear retraction, cruise, 90 m Loiter orbit, auto-land), `FBW-A` (stall-protected fly-by-wire), and `MANUAL`.
-- **3D Model:** Sculpted fuselage with SATCOM radome, under-chin EO/IR gimbal camera turret (`FPV` camera view), animated Ailerons & V-tail Ruddervators, ventral stabilizer fin, and rear 3-blade pusher propeller.
+- **3D Model:** Lofted fuselage with SATCOM hump, under-chin EO/IR gimbal camera turret (`FPV` camera view), true airfoil wings with hinged Flaps & Ailerons, V-tail Ruddervators, ventral fin, folding tricycle gear, and a twisted 3-blade pusher propeller.
 
 ### 3. 3D Propulsion & Engine Test Laboratory (`DVIGATEL LAB / ENGINE LAB`)
 - **Indoor Dynamometer Test Cell:** Steel thrust stand with load-cell strain gauge, helical slipstream airflow particles, live thrust vector, thermal copper/exhaust glow, and 360° orbit inspection.
@@ -24,6 +24,12 @@ Interactive browser-based 3D aerospace flight dynamics simulator and static dyna
 
 ### 4. Telemetry, Oscilloscope & Blackbox
 - Live scrolling multi-channel **Oscilloscope** (`ALT`, `PID`, `RPM`, `V/A`), **50 Hz CSV Blackbox Flight Logger**, 3D flight trajectory trail, and 4 camera views (`CHASE`, `FPV`, `ORBIT`, `SPOTTER`).
+
+### 5. Procedural 3D Models
+No external assets: every shape is generated in code. `src/scene/shapes.js` holds the shared toolkit (lofted hulls, NACA airfoil surfaces, twisted propeller blades with real pitch), used by `quadModel.js`, `fixedWingModel.js`, `engineLabScene.js` and `airfield.js`.
+
+### 6. Phones & Tablets
+On touch devices and small windows the side panels become sheets opened from the bottom dock (`Telemetry` / `Setup` / `Chart`), a one-line readout stays on top, and two thumb sticks fly the aircraft. Portrait and landscape both work; the camera re-centres in whatever part of the screen is free, and rendering resolution steps down automatically on slower GPUs.
 
 ## Quick Start
 
@@ -36,7 +42,7 @@ Open **http://localhost:5173** in your browser.
 
 ## Physics Verification Suite
 
-Run the automated 18-point first-principles physics audit (ISA atmosphere, RK4 vs analytical drag ODE, momentum theory Figure of Merit, lift/drag orthogonality, stall, runway takeoff, and energy balance $P \equiv \tau \cdot \omega$):
+Run the automated 19-point first-principles physics audit (ISA atmosphere, RK4 vs analytical drag ODE, momentum theory Figure of Merit, lift/drag orthogonality, stall, runway takeoff, and energy balance $P \equiv \tau \cdot \omega$):
 
 ```bash
 node tests/physicsAudit.mjs
@@ -54,3 +60,7 @@ node tests/physicsAudit.mjs
 | `C` | Cycle Camera (`CHASE` / `FPV` / `ORBIT` / `SPOTTER`) | Same |
 | `T` / `L` / `R` | Auto-Takeoff / Auto-Land / Reset | Same |
 | `V` / `M` | Toggle Force Vectors / Audio | Same |
+
+**Touch:** left stick = throttle / altitude (↕) and yaw / rudder (↔), right stick = pitch (↕) and roll (↔). Takeoff, landing and camera buttons sit between the sticks; modes, reset, sound, full screen and language are in the ☰ menu.
+
+To try it on a phone in the same Wi-Fi network, run `npm run dev` and open the `Network:` address it prints.

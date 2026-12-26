@@ -14,6 +14,9 @@ export class InputManager {
       throttle: 0, // +1 up (Space / ArrowUp), -1 down (Shift / ArrowDown)
     };
 
+    // Written by the on-screen thumb sticks, same ranges as `state`
+    this.touch = { pitch: 0, roll: 0, yaw: 0, throttle: 0 };
+
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
     window.addEventListener('keyup', (e) => this._onKeyUp(e));
     window.addEventListener('blur', () => this.keys.clear());
@@ -77,6 +80,12 @@ export class InputManager {
       if (gpRoll) rawRoll = gpRoll;
       if (gpPitch) rawPitch = gpPitch;
     }
+
+    const { touch } = this;
+    if (touch.pitch) rawPitch = touch.pitch;
+    if (touch.roll) rawRoll = touch.roll;
+    if (touch.yaw) rawYaw = touch.yaw;
+    if (touch.throttle) rawThrottle = touch.throttle;
 
     // Exponential smoothing for responsive yet natural stick feel
     const smooth = 1 - Math.exp(-16 * dt);
