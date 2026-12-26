@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { fitCamera } from './viewport.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { blurDisc, cable, disposeChildren, dotTexture, paint, place, propBlade, rod, setRotorBlur, solid, turned as latheBody } from './shapes.js';
 
@@ -85,7 +86,6 @@ export class EngineLabScene {
   setEnabled(enabled) {
     this.controls.enabled = enabled;
     if (enabled) {
-      this.onResize();
       this.controls.update();
     }
   }
@@ -738,11 +738,12 @@ export class EngineLabScene {
     this.renderer.render(this.scene, this.camera);
   }
 
-  onResize() {
-    const w = this.container.clientWidth;
-    const h = this.container.clientHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+  /** Refits the camera to the container; `insets` are the screen edges covered by UI. */
+  layout(insets) {
+    fitCamera(this.camera, this.container.clientWidth, this.container.clientHeight, {
+      baseFov: 48,
+      minHorizontalFov: 40,
+      insets,
+    });
   }
 }

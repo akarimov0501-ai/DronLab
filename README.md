@@ -28,6 +28,9 @@ Interactive browser-based 3D aerospace flight dynamics simulator and static dyna
 ### 5. Procedural 3D Models
 No external assets: every shape is generated in code. `src/scene/shapes.js` holds the shared toolkit (lofted hulls, NACA airfoil surfaces, twisted propeller blades with real pitch), used by `quadModel.js`, `fixedWingModel.js`, `engineLabScene.js` and `airfield.js`.
 
+### 6. Phones & Tablets
+On touch devices and small windows the side panels become sheets opened from the bottom dock (`Telemetry` / `Setup` / `Chart`), a one-line readout stays on top, and two thumb sticks fly the aircraft. Portrait and landscape both work; the camera re-centres in whatever part of the screen is free, and rendering resolution steps down automatically on slower GPUs.
+
 ## Quick Start
 
 ```bash
@@ -57,3 +60,7 @@ node tests/physicsAudit.mjs
 | `C` | Cycle Camera (`CHASE` / `FPV` / `ORBIT` / `SPOTTER`) | Same |
 | `T` / `L` / `R` | Auto-Takeoff / Auto-Land / Reset | Same |
 | `V` / `M` | Toggle Force Vectors / Audio | Same |
+
+**Touch:** left stick = throttle / altitude (↕) and yaw / rudder (↔), right stick = pitch (↕) and roll (↔). Takeoff, landing and camera buttons sit between the sticks; modes, reset, sound, full screen and language are in the ☰ menu.
+
+To try it on a phone in the same Wi-Fi network, run `npm run dev` and open the `Network:` address it prints.

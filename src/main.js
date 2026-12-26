@@ -9,6 +9,8 @@ import { DroneAudio } from './audio/droneAudio.js';
 import { InputManager } from './ui/input.js';
 import { TelemetryChart } from './ui/telemetryChart.js';
 import { LabChart } from './ui/labChart.js';
+import { TouchSticks } from './ui/touchControls.js';
+import { MobileLayout, isTouch } from './ui/mobileLayout.js';
 import { t, setLang, getLang, applyStaticTranslations } from './ui/i18n.js';
 
 // Core simulation modules (Dual-Aircraft Proving Ground + 3D Propulsion Test Lab!)
@@ -20,7 +22,7 @@ const fwCtrl = new FixedWingController();
 const engineLab = new EngineLabPhysics();
 engineLab.throttleCmd = 0.35;
 
-const scene3d = new DroneScene(container);
+const scene3d = new DroneScene(container, { touch: isTouch() });
 const labScene3d = new EngineLabScene(scene3d.renderer, container);
 const audio = new DroneAudio();
 const scope = new TelemetryChart(document.getElementById('scope-canvas'));
@@ -28,8 +30,6 @@ const labChart = new LabChart(document.getElementById('lab-canvas'));
 
 quadDrone.setObstacles(scene3d.obstacles);
 fwPlane.setObstacles(scene3d.obstacles);
-
-window.addEventListener('resize', () => labScene3d.onResize());
 
 // Dynamically sync topbar height to CSS so side panels NEVER overlap on any screen width!
 const topbarEl = document.querySelector('.hud-topbar');
@@ -80,6 +80,17 @@ const els = {
   fpvOverlay: document.getElementById('fpv-overlay'),
   horizonGroup: document.getElementById('horizon-group'),
   valGates: document.getElementById('val-gates'),
+  miniAlt: document.getElementById('mini-alt'),
+  miniSpd: document.getElementById('mini-spd'),
+  miniVs: document.getElementById('mini-vs'),
+  miniEnergyLbl: document.getElementById('mini-energy-lbl'),
+  miniEnergy: document.getElementById('mini-energy'),
+  miniGates: document.getElementById('mini-gates'),
+  stickL1: document.getElementById('stick-l1'),
+  stickL2: document.getElementById('stick-l2'),
+  stickR1: document.getElementById('stick-r1'),
+  stickR2: document.getElementById('stick-r2'),
+  btnFullscreen: document.getElementById('btn-fullscreen'),
   valAlt: document.getElementById('val-alt'),
   valSpd: document.getElementById('val-spd'),
   valVs: document.getElementById('val-vs'),
@@ -261,6 +272,11 @@ function refreshDynamicLabels() {
   els.hintThr.textContent = isFW ? t('hintThrFw') : t('hintThrQuad');
   els.hintYaw.textContent = isFW ? t('hintYawFw') : t('hintYawQuad');
 
+  els.stickL1.textContent = `↕ ${els.hintThr.textContent}`;
+  els.stickL2.textContent = `↔ ${els.hintYaw.textContent}`;
+  els.stickR1.textContent = `↕ ${els.hintPitch.textContent}`;
+  els.stickR2.textContent = `↔ ${els.hintRoll.textContent}`;
+
   els.btnAudio.textContent = audio.enabled ? t('audioOn') : t('audioOff');
   els.btnRec.textContent = scope.recording ? t('btnRecStop') : t('btnRecStart');
   if (!scope.recording && scope.logRows.length === 0) {
@@ -302,6 +318,8 @@ function switchAircraft(type) {
 
   labScene3d.setEnabled(isLab);
   scene3d.orbitControls.enabled = !isLab && scene3d.cameraMode === 'ORBIT';
+  // The lab has no sticks: open its throttle/telemetry sheet right away on small screens
+  mobile.setSheet(isLab && mobile.compact ? 'telemetry' : '');
 
   if (isLab) {
     refreshDynamicLabels();
@@ -705,6 +723,49 @@ const inputMgr = new InputManager({
   onToggleAudio: toggleAudio,
 });
 
+// --- TOUCH & COMPACT LAYOUT ---
+const sticks = new TouchSticks(document.getElementById('touch-ui'), (axes) => Object.assign(inputMgr.touch, axes));
+const mobile = new MobileLayout({
+  onSheet: () => sticks.release(),
+  onInsets: (insets) => {
+    scene3d.layout(insets);
+    labScene3d.layout(insets);
+    const { style } = document.documentElement;
+    style.setProperty('--view-x', `calc(50% + ${(insets.left - insets.right) / 2}px)`);
+    style.setProperty('--view-y', `calc(50% + ${(insets.top - insets.bottom) / 2}px)`);
+  },
+});
+// Observing the element (not window resize) also catches iOS toolbar and rotation changes
+new ResizeObserver(() => {
+  scene3d.renderer.setSize(container.clientWidth, container.clientHeight);
+  mobile.refresh();
+}).observe(container);
+new ResizeObserver(() => mobile.refresh()).observe(topbarEl);
+
+document.getElementById('touch-takeoff').addEventListener('click', () => els.btnTakeoff.click());
+document.getElementById('touch-land').addEventListener('click', () => els.btnLand.click());
+document.getElementById('touch-cam').addEventListener('click', cycleCamera);
+
+if (isTouch() && document.fullscreenEnabled) {
+  els.btnFullscreen.classList.remove('hidden');
+  els.btnFullscreen.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  });
+}
+
+// Phones differ wildly in GPU speed: step the resolution down while frames stay slow
+let slowTime = 0;
+function adaptResolution(rawDt) {
+  if (rawDt > 0.25) return; // tab switch or one-off hitch
+  slowTime = rawDt > 1 / 38 ? slowTime + rawDt : Math.max(0, slowTime - rawDt);
+  const ratio = scene3d.renderer.getPixelRatio();
+  if (slowTime > 2 && ratio > 1) {
+    slowTime = 0;
+    scene3d.renderer.setPixelRatio(Math.max(1, ratio - 0.25));
+  }
+}
+
 // Initialize saved/default language and start in MALE Fixed-Wing UAV cruise mode
 applyStaticTranslations();
 els.langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === getLang()));
@@ -714,6 +775,7 @@ setCamUI('CHASE');
 // Fixed-timestep 240Hz physics + 20Hz HUD update loop
 const FIXED_DT = 1 / 240;
 let accumulator = 0;
+const isTouchDevice = isTouch();
 let lastTime = performance.now();
 let hudTimer = 0;
 
@@ -807,6 +869,13 @@ function updateFlightHUD() {
   const windSpdLive = a.currentWindVec.length();
   els.valWindLive.textContent = `${windSpdLive.toFixed(1)} m/s${a.inBuildingWake ? ' (Wake)' : ''}`;
   els.valGates.textContent = `${scene3d.gatesPassed} / ${scene3d.gates.length}`;
+
+  els.miniAlt.textContent = `${alt.toFixed(1)}m`;
+  els.miniSpd.textContent = (isFW ? a.airspeed : a.velocity.length()).toFixed(1);
+  els.miniVs.textContent = els.valVs.textContent;
+  els.miniEnergyLbl.textContent = isFW ? 'FUEL' : 'BAT';
+  els.miniEnergy.textContent = `${((isFW ? a.fuelLevel : a.batterySoc) * 100).toFixed(0)}%`;
+  els.miniGates.textContent = `${scene3d.gatesPassed}/${scene3d.gates.length}`;
 
   let rpms = [0, 0, 0, 0];
   let totalThrust = 0;
@@ -957,7 +1026,9 @@ function updateFlightHUD() {
 function animate(now) {
   requestAnimationFrame(animate);
 
-  const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawDt = (now - lastTime) / 1000;
+  const frameDt = Math.min(0.05, rawDt);
+  if (isTouchDevice) adaptResolution(rawDt);
   lastTime = now;
   if (toastTimer > 0) toastTimer = Math.max(0, toastTimer - frameDt);
 

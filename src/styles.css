@@ -16,12 +16,16 @@
   margin: 0;
   padding: 0;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #0f172a;
   color: var(--text-main);
   font-family: var(--font-sans);
@@ -624,12 +628,17 @@ input[type="range"] {
   border-color: var(--accent);
 }
 
-#scope-canvas {
+#scope-canvas,
+#lab-canvas {
   display: block;
   width: 100%;
   height: 92px;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.hud-scope-lab {
+  bottom: 14px;
 }
 
 /* Bottom Controls Hint */
@@ -640,6 +649,8 @@ input[type="range"] {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  width: max-content;
+  max-width: calc(100vw - 20px);
   gap: 12px;
   flex-wrap: wrap;
   justify-content: center;
@@ -670,6 +681,14 @@ kbd {
   border-radius: 4px;
 }
 
+/* Compact-layout widgets stay out of the desktop HUD */
+.menu-btn,
+.mini-hud,
+.touch-ui,
+.mobile-dock {
+  display: none;
+}
+
 @media (max-width: 1200px) {
   .hud-topbar {
     flex-wrap: wrap;
@@ -696,5 +715,429 @@ kbd {
   .hud-scope {
     width: 310px;
     bottom: 66px;
+  }
+  .hud-scope-lab {
+    bottom: 14px;
+  }
+}
+
+/* ====================================================================
+   COMPACT LAYOUT — phones, tablets and small windows
+   (keep the query in sync with COMPACT_QUERY in ui/mobileLayout.js)
+   Panels become sheets; body[data-sheet] says which one is open.
+   ==================================================================== */
+@media (max-width: 900px), (max-height: 500px), (pointer: coarse) {
+  :root {
+    /* Opaque glass: live blur over a WebGL canvas is costly on phone GPUs */
+    --bg-glass: rgba(15, 23, 42, 0.88);
+    --sl: max(8px, env(safe-area-inset-left));
+    --sr: max(8px, env(safe-area-inset-right));
+    --sb: max(8px, env(safe-area-inset-bottom));
+    --st: max(8px, env(safe-area-inset-top));
+    --dock-h: 44px;
+    --stick: clamp(96px, 31vw, 132px);
+  }
+
+  .hud-topbar,
+  .hud-panel,
+  .hud-scope {
+    backdrop-filter: none;
+  }
+  button {
+    touch-action: manipulation;
+  }
+  .hud-bottom,
+  .brand,
+  .gate-badge {
+    display: none;
+  }
+
+  /* The horizon stays on the camera axis, which is centred between the bars */
+  .fpv-overlay {
+    top: var(--view-y, 50%);
+    left: var(--view-x, 50%);
+  }
+
+  /* --- Top bar: aircraft + menu, mini telemetry below --- */
+  .hud-topbar {
+    top: var(--st);
+    left: var(--sl);
+    right: var(--sr);
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 6px;
+  }
+  .top-controls {
+    display: contents;
+  }
+  .aircraft-seg {
+    order: 1;
+    flex: 1 1 0;
+  }
+  .menu-btn {
+    order: 2;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 40px;
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid var(--border-glass);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .menu-btn span,
+  .menu-btn span::before,
+  .menu-btn span::after {
+    display: block;
+    width: 18px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--text-main);
+    transition: transform 0.15s, background-color 0.15s;
+  }
+  .menu-btn span::before,
+  .menu-btn span::after {
+    content: '';
+    position: relative;
+  }
+  .menu-btn span::before { top: -6px; }
+  .menu-btn span::after { top: 4px; }
+  .menu-btn.active span { background: transparent; }
+  .menu-btn.active span::before { transform: translateY(6px) rotate(45deg); }
+  .menu-btn.active span::after { transform: translateY(-4px) rotate(-45deg); }
+
+  .mini-hud {
+    order: 3;
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    text-align: center;
+  }
+  .mini-hud > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .mini-hud > div + div {
+    border-left: 1px solid var(--border-glass);
+  }
+  .mini-hud span {
+    font-size: 9.5px;
+    color: var(--text-muted);
+    letter-spacing: 0.06em;
+  }
+  .mini-hud strong {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+  }
+
+  .segmented button {
+    flex: 1 1 auto;
+    min-height: 34px;
+    padding: 4px 6px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .btn {
+    min-height: 38px;
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  #mode-selector,
+  #cam-selector,
+  .action-btns,
+  .lang-seg {
+    display: none;
+    order: 4;
+    flex: 1 1 100%;
+  }
+  body[data-sheet='menu'] #mode-selector,
+  body[data-sheet='menu'] #cam-selector,
+  body[data-sheet='menu'] .action-btns,
+  body[data-sheet='menu'] .lang-seg {
+    display: flex;
+  }
+  .action-btns {
+    flex-wrap: wrap;
+  }
+  .action-btns .btn {
+    flex: 1 1 auto;
+  }
+  body[data-sheet='menu'] .mini-hud {
+    display: none;
+  }
+
+  /* --- Dock --- */
+  .mobile-dock {
+    position: fixed;
+    left: var(--sl);
+    right: var(--sr);
+    bottom: var(--sb);
+    height: var(--dock-h);
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--bg-glass);
+    border: 1px solid var(--border-glass);
+    border-radius: 12px;
+    z-index: 18;
+  }
+  .mobile-dock button {
+    flex: 1;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: var(--text-main);
+    font: 600 12.5px var(--font-sans);
+    cursor: pointer;
+  }
+  .mobile-dock button.active {
+    background: rgba(56, 189, 248, 0.22);
+    color: #bae6fd;
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+  }
+
+  /* --- Sheets --- */
+  .hud-panel {
+    display: none;
+    top: auto;
+    left: var(--sl);
+    right: var(--sr);
+    bottom: calc(var(--sb) + var(--dock-h) + 6px);
+    width: auto;
+    max-height: 46vh;
+    max-height: 46dvh;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    z-index: 17;
+  }
+  body[data-sheet='telemetry'] .hud-left,
+  body[data-sheet='config'] .hud-right {
+    display: block;
+  }
+  /* Lab: throttle comes right after the headline numbers, above the long read-out */
+  body[data-sheet='telemetry'] .hud-left.lab-only {
+    display: flex;
+    flex-direction: column;
+  }
+  .hud-left.lab-only > * { flex: none; }
+  .lab-bench { order: 1; }
+
+  .panel-header { font-size: 12px; }
+  .panel-sub { font-size: 11px; }
+  .metric .label,
+  .attitude-row span { font-size: 10.5px; }
+  .metric .value { font-size: 16px; }
+  .kv,
+  .kv strong,
+  .slider-label,
+  .toggle-row,
+  .motor-top { font-size: 12.5px; }
+  .motor-sub,
+  .rec-status { font-size: 11.5px; }
+  .aero-rows { gap: 6px; }
+  .tab-bar button {
+    min-height: 36px;
+    font-size: 12px;
+  }
+  .fault-btn {
+    min-width: 54px;
+    min-height: 32px;
+    font-size: 11.5px;
+  }
+  .toggle-row { min-height: 34px; margin-top: 0; }
+  .toggle-row input { width: 18px; height: 18px; }
+  input[type='range'] {
+    height: 30px;
+    touch-action: pan-y;
+  }
+
+  /* --- Chart floats under the top bar so the sticks stay usable --- */
+  .hud-scope {
+    display: none;
+    top: calc(var(--topbar-h, 58px) + var(--st) + 6px);
+    bottom: auto;
+    width: min(396px, calc(100vw - var(--sl) - var(--sr)));
+  }
+  body[data-sheet='chart'] .hud-scope {
+    display: block;
+  }
+  #scope-canvas,
+  #lab-canvas {
+    height: auto;
+    aspect-ratio: 380 / 96;
+  }
+  .scope-tabs button {
+    min-height: 32px;
+    min-width: 40px;
+    font-size: 11px;
+  }
+
+  .alert-banner {
+    top: calc(var(--topbar-h, 58px) + var(--st) + 8px);
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
+    border-radius: 14px;
+  }
+  body[data-sheet='chart'] .alert-banner {
+    top: calc(var(--topbar-h, 58px) + var(--st) + 156px);
+  }
+  /* The menu covers the view, so nothing may float over its buttons */
+  body[data-sheet='menu'] .alert-banner {
+    display: none;
+  }
+
+  /* --- Sticks & quick actions --- */
+  .touch-ui {
+    position: fixed;
+    left: calc(var(--sl) + 6px);
+    right: calc(var(--sr) + 6px);
+    bottom: calc(var(--sb) + var(--dock-h) + 38px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    z-index: 12;
+    pointer-events: none;
+  }
+  .touch-ui > * {
+    pointer-events: auto;
+  }
+  body[data-sheet='telemetry'] .touch-ui,
+  body[data-sheet='config'] .touch-ui {
+    display: none;
+  }
+  .touch-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin: 0 auto;
+    min-width: 0;
+  }
+  .touch-actions .btn {
+    background-color: rgba(15, 23, 42, 0.72);
+  }
+  .touch-actions .btn-primary {
+    background-color: rgba(3, 74, 110, 0.82);
+  }
+  .stick {
+    position: relative;
+    display: none;
+    flex: none;
+    width: var(--stick);
+    height: var(--stick);
+    border-radius: 50%;
+    background:
+      linear-gradient(rgba(241, 245, 249, 0.2) 0 0) center / 60% 1px no-repeat,
+      linear-gradient(rgba(241, 245, 249, 0.2) 0 0) center / 1px 60% no-repeat,
+      rgba(15, 23, 42, 0.46);
+    border: 1.5px solid rgba(241, 245, 249, 0.4);
+    touch-action: none;
+  }
+  .stick.active {
+    border-color: var(--accent);
+  }
+  .stick-knob {
+    position: absolute;
+    inset: 29%;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #7dd3fc, #0369a1);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+    opacity: 0.9;
+  }
+  .stick-label {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    margin-top: 2px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    white-space: nowrap;
+    font-size: 10px;
+    color: #fff;
+    text-shadow: 0 1px 3px #000, 0 0 2px #000;
+    pointer-events: none;
+  }
+  .stick-label b { font-weight: 600; }
+}
+
+@media (pointer: coarse) {
+  .stick {
+    display: block;
+  }
+}
+
+/* Compact + landscape: sheets are side drawers, dock and actions sit between the sticks */
+@media (max-width: 900px) and (orientation: landscape), (max-height: 500px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) {
+  :root {
+    --stick: clamp(104px, 34vh, 168px);
+    --panel-w: min(300px, 40vw);
+  }
+  .aircraft-seg {
+    flex: 0 1 auto;
+  }
+  .mini-hud {
+    order: 1;
+    flex: 1 1 260px;
+    width: auto;
+    align-self: center;
+  }
+  /* Without telemetry in the bar (lab, open menu) the menu button keeps to the right edge */
+  .menu-btn {
+    margin-left: auto;
+  }
+  body[data-sheet='menu'] .aircraft-seg {
+    flex: 1 1 calc(100% - 60px);
+  }
+  #mode-selector,
+  #cam-selector {
+    flex: 1 1 40%;
+  }
+  .mobile-dock {
+    left: 50%;
+    right: auto;
+    width: min(340px, 44vw);
+    transform: translateX(-50%);
+  }
+  /* An open drawer pushes the dock to the middle of the space that is left */
+  body[data-sheet='telemetry'] .mobile-dock {
+    left: calc(50% + (var(--sl) + var(--panel-w)) / 2);
+  }
+  body[data-sheet='config'] .mobile-dock {
+    left: calc(50% - (var(--sr) + var(--panel-w)) / 2);
+  }
+  .hud-panel {
+    top: calc(var(--topbar-h, 58px) + var(--st) + 6px);
+    bottom: var(--sb);
+    width: var(--panel-w);
+    max-height: none;
+  }
+  .hud-left { right: auto; }
+  .hud-right { left: auto; }
+  /* Left corner, clear of the aircraft in the middle */
+  .hud-scope {
+    left: var(--sl);
+    transform: none;
+    width: min(340px, 42vw);
+  }
+  body[data-sheet='chart'] .alert-banner {
+    top: calc(var(--topbar-h, 58px) + var(--st) + 8px);
+    left: calc(50% + 21vw);
+    max-width: 52vw;
+  }
+  .touch-ui {
+    bottom: calc(var(--sb) + 26px);
+    align-items: flex-end;
+  }
+  .touch-actions {
+    flex-direction: row;
+    margin-bottom: calc(var(--dock-h) - 18px);
   }
 }

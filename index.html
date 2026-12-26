@@ -2,7 +2,11 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>DRON 6-DOF Sinov Muhiti va Dvigatel Laboratoriyasi</title>
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
@@ -72,6 +76,7 @@
         <button id="btn-land" class="btn flight-only" data-i18n="btnLand">Qo'nish [L]</button>
         <button id="btn-reset" class="btn flight-only" data-i18n="btnReset">Reset [R]</button>
         <button id="btn-audio" class="btn">Ovoz: O'chiq</button>
+        <button id="btn-fullscreen" class="btn hidden" data-i18n="btnFullscreen">To'liq ekran</button>
       </div>
 
       <div class="segmented lang-seg" id="lang-selector" title="Til / Язык / Language">
@@ -84,6 +89,16 @@
     <div class="gate-badge flight-only">
       <span data-i18n="gatesTitle">HALQALAR</span>
       <strong id="val-gates">0 / 6</strong>
+    </div>
+
+    <!-- Compact layout only: menu toggle + one-line telemetry -->
+    <button id="btn-menu" class="menu-btn" data-open-sheet="menu" aria-label="Menu"><span></span></button>
+    <div class="mini-hud flight-only">
+      <div><span>ALT</span><strong id="mini-alt">0</strong></div>
+      <div><span>SPD</span><strong id="mini-spd">0</strong></div>
+      <div><span>V/S</span><strong id="mini-vs">0</strong></div>
+      <div><span id="mini-energy-lbl">FUEL</span><strong id="mini-energy">100%</strong></div>
+      <div><span>GATE</span><strong id="mini-gates">0/6</strong></div>
     </div>
   </header>
 
@@ -393,6 +408,28 @@
     <canvas id="scope-canvas" width="380" height="96"></canvas>
   </section>
 
+  <!-- Compact layout only: thumb sticks, quick actions and panel dock -->
+  <div class="touch-ui flight-only" id="touch-ui">
+    <div class="stick" data-stick="left">
+      <div class="stick-knob"></div>
+      <span class="stick-label"><b id="stick-l1"></b><b id="stick-l2"></b></span>
+    </div>
+    <div class="touch-actions">
+      <button class="btn btn-primary" id="touch-takeoff" data-i18n="btnTakeoff">Uchish</button>
+      <button class="btn" id="touch-land" data-i18n="btnLand">Qo'nish</button>
+      <button class="btn" id="touch-cam" data-i18n="hintCam">Kamera</button>
+    </div>
+    <div class="stick" data-stick="right">
+      <div class="stick-knob"></div>
+      <span class="stick-label"><b id="stick-r1"></b><b id="stick-r2"></b></span>
+    </div>
+  </div>
+  <nav class="mobile-dock">
+    <button data-open-sheet="telemetry" data-i18n="dockTelemetry">Telemetriya</button>
+    <button data-open-sheet="config" data-i18n="dockConfig">Sozlash</button>
+    <button data-open-sheet="chart" data-i18n="dockChart">Grafik</button>
+  </nav>
+
   <!-- Bottom Keyboard Controls Hint (Flight Mode) -->
   <footer class="hud-bottom flight-only" id="hud-bottom">
     <div class="key-hint"><kbd>S</kbd>/<kbd>W</kbd> <span id="hint-pitch">Ko'tarish/Tushish</span></div>
@@ -428,35 +465,39 @@
       </div>
     </div>
 
-    <div class="divider"></div>
-    <div class="panel-sub" data-i18n="labBenchSub">STEND O'LCHOVLARI</div>
-    <div class="aero-rows">
-      <div class="kv"><span data-i18n="labTorque">Burilish momenti (Torque)</span><strong id="lab-torque">0.000 N·m</strong></div>
-      <div class="kv"><span data-i18n="labShaft">Val quvvati (Shaft Power)</span><strong id="lab-shaft">0 W</strong></div>
-      <div class="kv"><span data-i18n="labEff">Foydali ish koeffitsienti (FIK)</span><strong id="lab-eff" class="accent-green">0.0%</strong></div>
-      <div class="kv"><span id="lab-gpw-lbl">Samaradorlik (g/W)</span><strong id="lab-gpw" class="accent-cyan">0.0 g/W</strong></div>
-      <div class="kv"><span data-i18n="labMach">Vint uchi tezligi (Tip Mach)</span><strong id="lab-mach">0.00 M</strong></div>
-      <div class="kv"><span data-i18n="labVe">Havo oqimi (Slipstream)</span><strong id="lab-ve">0.0 m/s</strong></div>
-      <div class="kv"><span id="lab-elec-lbl">Tok / Kuchlanish</span><strong id="lab-elec">0.0 A • 16.2 V</strong></div>
-    </div>
-
-    <div class="divider"></div>
-    <div class="panel-sub" data-i18n="labCtrlSub">STEND BOSHQARUVI (GAZ)</div>
-    <div class="slider-group">
-      <div class="slider-label">
-        <span data-i18n="labThrottle">Gaz (Throttle)</span>
-        <strong id="lab-thr-lbl">35%</strong>
+    <div class="lab-bench">
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="labBenchSub">STEND O'LCHOVLARI</div>
+      <div class="aero-rows">
+        <div class="kv"><span data-i18n="labTorque">Burilish momenti (Torque)</span><strong id="lab-torque">0.000 N·m</strong></div>
+        <div class="kv"><span data-i18n="labShaft">Val quvvati (Shaft Power)</span><strong id="lab-shaft">0 W</strong></div>
+        <div class="kv"><span data-i18n="labEff">Foydali ish koeffitsienti (FIK)</span><strong id="lab-eff" class="accent-green">0.0%</strong></div>
+        <div class="kv"><span id="lab-gpw-lbl">Samaradorlik (g/W)</span><strong id="lab-gpw" class="accent-cyan">0.0 g/W</strong></div>
+        <div class="kv"><span data-i18n="labMach">Vint uchi tezligi (Tip Mach)</span><strong id="lab-mach">0.00 M</strong></div>
+        <div class="kv"><span data-i18n="labVe">Havo oqimi (Slipstream)</span><strong id="lab-ve">0.0 m/s</strong></div>
+        <div class="kv"><span id="lab-elec-lbl">Tok / Kuchlanish</span><strong id="lab-elec">0.0 A • 16.2 V</strong></div>
       </div>
-      <input id="sl-lab-thr" type="range" min="0" max="100" step="1" value="35" />
     </div>
 
-    <div class="test-grid">
-      <button id="btn-lab-sweep" class="btn btn-primary">▶ Sweep (0→100%)</button>
-      <button id="btn-lab-cool" class="btn" data-i18n="btnCool">❄ Sovutish</button>
-    </div>
-    <div class="test-grid" style="margin-top: 6px;">
-      <button id="btn-lab-csv" class="btn" data-i18n="btnLabCsv">CSV Hisobot</button>
-      <button id="btn-lab-apply" class="btn btn-warn" data-i18n="btnLabApply">✈ Uchishga qo'llash</button>
+    <div class="lab-ctrl">
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="labCtrlSub">STEND BOSHQARUVI (GAZ)</div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="labThrottle">Gaz (Throttle)</span>
+          <strong id="lab-thr-lbl">35%</strong>
+        </div>
+        <input id="sl-lab-thr" type="range" min="0" max="100" step="1" value="35" />
+      </div>
+
+      <div class="test-grid">
+        <button id="btn-lab-sweep" class="btn btn-primary">▶ Sweep (0→100%)</button>
+        <button id="btn-lab-cool" class="btn" data-i18n="btnCool">❄ Sovutish</button>
+      </div>
+      <div class="test-grid" style="margin-top: 6px;">
+        <button id="btn-lab-csv" class="btn" data-i18n="btnLabCsv">CSV Hisobot</button>
+        <button id="btn-lab-apply" class="btn btn-warn" data-i18n="btnLabApply">✈ Uchishga qo'llash</button>
+      </div>
     </div>
   </aside>
 
@@ -535,7 +576,7 @@
   </aside>
 
   <!-- Bottom Center Lab Characteristic Curves -->
-  <section class="hud-scope lab-only hidden" style="bottom: 14px;">
+  <section class="hud-scope hud-scope-lab lab-only hidden">
     <div class="scope-header">
       <span class="scope-title" data-i18n="labChartTitle">DINAMOMETR GRAFIGI</span>
       <div class="scope-tabs" id="lab-chart-tabs">

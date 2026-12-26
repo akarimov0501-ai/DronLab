@@ -6,11 +6,13 @@ import { createFixedWingModel } from './fixedWingModel.js';
 import { createQuadModel } from './quadModel.js';
 import { buildAirfield } from './airfield.js';
 import { dotTexture } from './shapes.js';
+import { fitCamera, renderQuality } from './viewport.js';
 
 const FOG_COLOR = 0xbfd6ea;
 
 export class DroneScene {
-  constructor(container) {
+  constructor(container, { touch = false } = {}) {
+    this.quality = renderQuality(touch);
     this.container = container;
     this.aircraftType = 'QUADCOPTER'; // 'QUADCOPTER' | 'FIXED_WING'
     this.cameraMode = 'CHASE'; // 'CHASE' | 'FPV' | 'ORBIT' | 'GROUND'
@@ -19,7 +21,7 @@ export class DroneScene {
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.quality.pixelRatio);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -155,8 +157,6 @@ export class DroneScene {
     this.groundTargetRing = new THREE.Mesh(ringGeo, ringMat);
     this.groundTargetRing.position.y = 0.02;
     this.scene.add(this.groundTargetRing);
-
-    window.addEventListener('resize', () => this.onResize());
   }
 
   _setupLighting() {
@@ -167,7 +167,7 @@ export class DroneScene {
     this.sunOffset = new THREE.Vector3(55, 82, 42);
     sun.position.copy(this.sunOffset);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(4096, 4096);
+    sun.shadow.mapSize.set(this.quality.shadowMap, this.quality.shadowMap);
     sun.shadow.camera.near = 5;
     sun.shadow.camera.far = 260;
     const d = 62;
@@ -652,11 +652,12 @@ export class DroneScene {
     }
   }
 
-  onResize() {
-    const w = this.container.clientWidth;
-    const h = this.container.clientHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+  /** Refits the camera to the container; `insets` are the screen edges covered by UI. */
+  layout(insets) {
+    fitCamera(this.camera, this.container.clientWidth, this.container.clientHeight, {
+      baseFov: 60,
+      minHorizontalFov: 46,
+      insets,
+    });
   }
 }
