@@ -176,6 +176,102 @@ html, body {
   color: #020617;
 }
 
+#btn-craft::after {
+  content: '';
+  display: inline-block;
+  margin: 0 1px 2px 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  padding: 2.2px;
+  transform: rotate(45deg);
+}
+#btn-craft[aria-expanded='true']::after {
+  margin-bottom: -1px;
+  transform: rotate(-135deg);
+}
+
+/* Aircraft picker */
+.craft-picker {
+  position: fixed;
+  top: calc(var(--topbar-h, 58px) + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(852px, calc(100vw - 20px));
+  max-height: calc(100vh - var(--topbar-h, 58px) - 36px);
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  gap: 8px;
+  padding: 10px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid var(--border-glass);
+  border-radius: 12px;
+  box-shadow: 0 18px 50px rgba(2, 6, 23, 0.55);
+  z-index: 30;
+}
+
+.craft-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  text-align: left;
+  color: var(--text-main);
+  font-family: inherit;
+  background: rgba(2, 6, 23, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.craft-card:hover,
+.craft-card:focus-visible {
+  border-color: rgba(250, 204, 21, 0.6);
+  background: rgba(30, 41, 59, 0.75);
+}
+
+.craft-card.active {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.1);
+}
+
+.craft-card svg {
+  flex: none;
+  width: 62px;
+  height: 62px;
+}
+
+.craft-card .body { fill: #cbd5e1; }
+.craft-card .arm { stroke: #cbd5e1; stroke-width: 4; }
+.craft-card .rotor { fill: rgba(56, 189, 248, 0.16); stroke: var(--accent); stroke-width: 1.8; }
+.craft-card.active .body { fill: #facc15; }
+.craft-card.active .arm { stroke: #facc15; }
+
+.craft-text { min-width: 0; }
+.craft-text strong,
+.craft-text small { display: block; }
+.craft-text strong { font-size: 13px; }
+.craft-text small {
+  margin: 2px 0 5px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.craft-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.craft-facts > span { white-space: nowrap; }
+.craft-facts b {
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
 .lang-seg {
   border-color: rgba(34, 197, 94, 0.45);
 }
@@ -251,6 +347,7 @@ html, body {
 }
 
 .gate-badge strong {
+  white-space: nowrap;
   font-size: 13px;
   color: var(--green);
 }
@@ -454,6 +551,16 @@ html, body {
   flex-direction: column;
   gap: 7px;
 }
+
+/* Six and eight rotors: two columns keep the payload sliders in view */
+.motors-list.dense {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.motors-list.dense .m-rpm { display: none; }
+
+#quad-motors-section + .prop-section { margin-top: 10px; }
 
 .motor-item {
   background: rgba(2, 6, 23, 0.42);
@@ -775,6 +882,21 @@ kbd {
     order: 1;
     flex: 1 1 0;
   }
+  .craft-picker {
+    top: calc(var(--topbar-h, 58px) + var(--st) + 6px);
+    left: var(--sl);
+    right: var(--sr);
+    width: auto;
+    max-height: calc(100vh - var(--topbar-h, 58px) - var(--st) - var(--sb) - 6px);
+    max-height: calc(100dvh - var(--topbar-h, 58px) - var(--st) - var(--sb) - 6px);
+    transform: none;
+    align-content: start;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+  .craft-text strong { font-size: 14px; }
+  .craft-text small { font-size: 12px; }
+  .craft-facts { font-size: 11.5px; }
   .menu-btn {
     order: 2;
     display: grid;

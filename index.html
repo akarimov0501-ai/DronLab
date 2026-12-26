@@ -53,9 +53,8 @@
 
     <div class="top-controls">
       <div class="segmented aircraft-seg" id="aircraft-selector">
-        <button data-aircraft="QUADCOPTER" data-i18n="acQuad">KVADRO</button>
-        <button data-aircraft="FIXED_WING" class="active" data-i18n="acMale">MALE UAV</button>
-        <button data-aircraft="LAB" data-i18n="acLab">DVIGATEL LAB</button>
+        <button id="btn-craft" class="active" aria-haspopup="dialog" aria-expanded="false" aria-controls="craft-picker"><span id="craft-name">MALE UAV</span></button>
+        <button id="btn-lab" data-aircraft="LAB" data-i18n="acLab">DVIGATEL LAB</button>
       </div>
 
       <div class="segmented flight-only" id="mode-selector">
@@ -101,6 +100,9 @@
       <div><span>GATE</span><strong id="mini-gates">0/6</strong></div>
     </div>
   </header>
+
+  <!-- Aircraft picker, filled from src/aircraft.js -->
+  <div id="craft-picker" class="craft-picker hidden" role="dialog"></div>
 
   <!-- Left Telemetry Panel (Flight Mode) -->
   <aside class="hud-panel hud-left flight-only">
@@ -199,57 +201,12 @@
     <!-- TAB 1: Motors, Fault Injection & Payload/CoG -->
     <div class="tab-pane active" id="tab-motors">
       <div id="quad-motors-section" style="display: none;">
-        <div class="panel-sub" data-i18n="subQuadMotors">4 TA MOTOR (NOSOZLIK SINOVI UCHUN BOSING)</div>
-        <div class="motors-list" id="motors-list">
-          <div class="motor-item" data-m="0">
-            <div class="motor-top">
-              <span data-i18n="m1Name">M1 (Old-O'ng)</span>
-              <div class="motor-top-right">
-                <strong class="m-rpm">0 RPM</strong>
-                <button class="fault-btn" data-fault="0">100%</button>
-              </div>
-            </div>
-            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
-            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
-          </div>
-          <div class="motor-item" data-m="2">
-            <div class="motor-top">
-              <span data-i18n="m3Name">M3 (Old-Chap)</span>
-              <div class="motor-top-right">
-                <strong class="m-rpm">0 RPM</strong>
-                <button class="fault-btn" data-fault="2">100%</button>
-              </div>
-            </div>
-            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
-            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
-          </div>
-          <div class="motor-item" data-m="3">
-            <div class="motor-top">
-              <span data-i18n="m4Name">M4 (Orqa-O'ng)</span>
-              <div class="motor-top-right">
-                <strong class="m-rpm">0 RPM</strong>
-                <button class="fault-btn" data-fault="3">100%</button>
-              </div>
-            </div>
-            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
-            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
-          </div>
-          <div class="motor-item" data-m="1">
-            <div class="motor-top">
-              <span data-i18n="m2Name">M2 (Orqa-Chap)</span>
-              <div class="motor-top-right">
-                <strong class="m-rpm">0 RPM</strong>
-                <button class="fault-btn" data-fault="1">100%</button>
-              </div>
-            </div>
-            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
-            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
-          </div>
-        </div>
+        <div class="panel-sub" id="lbl-motors"></div>
+        <div class="motors-list" id="motors-list"></div>
       </div>
 
-      <div id="fw-propulsion-section">
-        <div class="panel-sub" data-i18n="subFwProp">TURBOPROP PUSHER & BOSHQARUV SIRTLARI</div>
+      <div id="fw-propulsion-section" class="prop-section">
+        <div class="panel-sub" id="lbl-fw-prop">TURBOPROP PUSHER & BOSHQARUV SIRTLARI</div>
         <div class="motor-item">
           <div class="motor-top">
             <span data-i18n="fwPusherName">Orqa Pusher Vint</span>
@@ -263,8 +220,8 @@
         </div>
         <div class="aero-rows" style="margin-top: 8px;">
           <div class="kv"><span data-i18n="fwAil">Eleron (Aileron)</span><strong id="fw-ail">0%</strong></div>
-          <div class="kv"><span data-i18n="fwEle">V-Dum (Elevator)</span><strong id="fw-ele">0%</strong></div>
-          <div class="kv"><span data-i18n="fwRud">V-Dum (Rudder)</span><strong id="fw-rud">0%</strong></div>
+          <div class="kv"><span id="lbl-fw-ele">V-Dum (Elevator)</span><strong id="fw-ele">0%</strong></div>
+          <div class="kv"><span id="lbl-fw-rud">V-Dum (Rudder)</span><strong id="fw-rud">0%</strong></div>
           <div class="kv"><span data-i18n="fwGear">Shassi (Landing Gear)</span><strong id="fw-gear">YIG'ILGAN</strong></div>
         </div>
       </div>

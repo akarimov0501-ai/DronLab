@@ -2,18 +2,37 @@
 
 Interactive browser-based 3D aerospace flight dynamics simulator and static dynamometer engine laboratory built with **Three.js** and **240 Hz RK4** rigid-body physics. Available in **Uzbek (`UZ`)**, **Russian (`RU`)**, and **English (`EN`)**.
 
+## Aircraft
+
+Pick one from the menu in the top bar. Each has its own mass, inertia, propulsion, battery or fuel, autopilot limits and 3D model.
+
+| Type | Class | Mass | Size | Max. payload | What is special |
+|---|---|---|---|---|---|
+| Quadcopter | 450 mm, 4S | 1.45 kg | 0.70 m | 1.4 kg | Reference airframe, its motors can be designed in the engine lab |
+| FPV Racer | 5-inch, 6S | 0.68 kg | 0.35 m | 0.28 kg | Thrust-to-weight above 8, 620°/s in `ACRO` |
+| Hexacopter | 900 mm, 6S | 6.6 kg | 1.3 m | 2.8 kg | Stabilised 3-axis gimbal with cinema camera |
+| Agri Drone | Octocopter, 12S | 26 kg | 2.6 m | 16 kg | Spray tank filled by the payload slider, survives a motor failure |
+| MALE UAV | Turboprop | 48 kg | 6.4 m | 28 kg | Runway takeoff, retractable gear, long-range loiter |
+| Flying Wing | Electric, tailless | 4.2 kg | 2.1 m | 0.98 kg | Elevons only, catapult launch, belly landing |
+| VTOL | Quadplane | 14.5 kg | 3.4 m | 3.5 kg | Vertical takeoff, transition to wing-borne cruise, vertical landing on the pad |
+
+To add a type, put its numbers in `src/physics/airframes.js`, write a model, and add one entry to `src/aircraft.js` plus its strings in `src/ui/i18n.js`.
+
 ## Features
 
-### 1. Quadcopter 6-DOF Testbed (`KVADRO / QUAD`)
+### 1. Multirotors (quad, FPV, hexa, octo)
 - **240 Hz RK4 Rigid-Body Physics:** Quaternion attitude (no gimbal lock), Newton-Euler dynamics, dynamic payload mass & Center-of-Gravity (CoG) parallel-axis inertia recalculation, gyroscopic precession.
 - **Aerodynamics:** Multirotor Cheeseman–Bennett Ground Effect, Effective Translational Lift (ETL), dynamic $v_h$-scaled Vortex Ring State (VRS), ISA Standard Atmosphere ($\rho$ vs elevation & temperature), Dryden-like wind gusts & building wake turbulence.
-- **Propulsion & Battery:** 4 individual brushless motors with first-order lag, 4S LiPo discharge & internal resistance voltage sag, thermal model, and live **Motor Fault Injection** (`100% / 50% / 0%`).
+- **Propulsion & Battery:** 4, 6 or 8 individual brushless motors with first-order lag, 4S–12S LiPo discharge & internal resistance voltage sag, thermal model, and live **Motor Fault Injection** (`100% / 50% / 0%`).
 - **Cascaded PID Controller:** `HOVER`, `STABILIZE`, and `ACRO` modes with live PID gain tuning, simulated IMU/Baro sensor noise toggle, and automated step/waypoint test maneuvers.
 
-### 2. Fixed-Wing MALE UAV (`MALE UAV`)
+### 2. Fixed Wing & VTOL (MALE UAV, flying wing, quadplane)
 - **MQ-9-Class Aerodynamics:** 6.4 m high-aspect-ratio wing ($AR = 16.5$), airfoil Lift/Drag polars vs Angle of Attack (AoA), smooth post-stall drop-off (`>15°`), wing ground effect, momentum-power airspeed thrust lapse, pusher prop torque, and retractable tricycle landing gear with realistic asphalt rolling resistance ($\mu_r = 0.025$).
 - **Autopilot & Flight Modes:** `AUTO` (autonomous runway takeoff roll, rotation, gear retraction, cruise, 90 m Loiter orbit, auto-land), `FBW-A` (stall-protected fly-by-wire), and `MANUAL`.
 - **3D Model:** Lofted fuselage with SATCOM hump, under-chin EO/IR gimbal camera turret (`FPV` camera view), true airfoil wings with hinged Flaps & Ailerons, V-tail Ruddervators, ventral fin, folding tricycle gear, and a twisted 3-blade pusher propeller.
+
+- **Flying Wing:** Rail catapult launch, electric power and energy model, spiral descent over the field before the final approach.
+- **VTOL:** Lift rotors and wing act together in one force model, so transition is flown and not scripted; if airspeed is lost the rotors catch the aircraft. Modes: `AUTO`, `HOVER`, `FBW-A`.
 
 ### 3. 3D Propulsion & Engine Test Laboratory (`DVIGATEL LAB / ENGINE LAB`)
 - **Indoor Dynamometer Test Cell:** Steel thrust stand with load-cell strain gauge, helical slipstream airflow particles, live thrust vector, thermal copper/exhaust glow, and 360° orbit inspection.
@@ -26,7 +45,7 @@ Interactive browser-based 3D aerospace flight dynamics simulator and static dyna
 - Live scrolling multi-channel **Oscilloscope** (`ALT`, `PID`, `RPM`, `V/A`), **50 Hz CSV Blackbox Flight Logger**, 3D flight trajectory trail, and 4 camera views (`CHASE`, `FPV`, `ORBIT`, `SPOTTER`).
 
 ### 5. Procedural 3D Models
-No external assets: every shape is generated in code. `src/scene/shapes.js` holds the shared toolkit (lofted hulls, NACA airfoil surfaces, twisted propeller blades with real pitch), used by `quadModel.js`, `fixedWingModel.js`, `engineLabScene.js` and `airfield.js`.
+No external assets: every shape is generated in code. `src/scene/shapes.js` holds the shared toolkit (lofted hulls, NACA airfoil surfaces, twisted propeller blades with real pitch), `parts.js` the rotors, propellers and hinged surfaces shared by the newer aircraft; they are used by `quadModel.js`, `multirotorModels.js`, `fixedWingModel.js`, `wingModels.js`, `engineLabScene.js` and `airfield.js`.
 
 ### 6. Phones & Tablets
 On touch devices and small windows the side panels become sheets opened from the bottom dock (`Telemetry` / `Setup` / `Chart`), a one-line readout stays on top, and two thumb sticks fly the aircraft. Portrait and landscape both work; the camera re-centres in whatever part of the screen is free, and rendering resolution steps down automatically on slower GPUs.
@@ -42,7 +61,7 @@ Open **http://localhost:5173** in your browser.
 
 ## Physics Verification Suite
 
-Run the automated 19-point first-principles physics audit (ISA atmosphere, RK4 vs analytical drag ODE, momentum theory Figure of Merit, lift/drag orthogonality, stall, runway takeoff, and energy balance $P \equiv \tau \cdot \omega$):
+Run the automated 32-point first-principles physics audit (ISA atmosphere, RK4 vs analytical drag ODE, momentum theory Figure of Merit, lift/drag orthogonality, stall, runway takeoff, a full flight of every aircraft type, and energy balance $P \equiv \tau \cdot \omega$):
 
 ```bash
 node tests/physicsAudit.mjs
@@ -50,13 +69,13 @@ node tests/physicsAudit.mjs
 
 ## Controls
 
-| Key | Quadcopter | Fixed-Wing MALE UAV |
+| Key | Multirotors, VTOL in `HOVER` | Fixed wing, VTOL in cruise |
 |---|---|---|
 | `W` / `S` | Forward / Backward | Pitch Down / Pitch Up |
 | `A` / `D` | Strafe Left / Right | Roll Bank Left / Right |
 | `Space` / `Shift` | Altitude Up / Down | Throttle / Airspeed |
 | `Q` / `E` | Yaw Left / Right | Rudder Left / Right |
-| `1` / `2` / `3` | `HOVER` / `STABILIZE` / `ACRO` | `AUTO` / `FBW-A` / `MANUAL` |
+| `1` / `2` / `3` | `HOVER` / `STABILIZE` / `ACRO` | `AUTO` / `FBW-A` / `MANUAL` (VTOL: `AUTO` / `HOVER` / `FBW-A`) |
 | `C` | Cycle Camera (`CHASE` / `FPV` / `ORBIT` / `SPOTTER`) | Same |
 | `T` / `L` / `R` | Auto-Takeoff / Auto-Land / Reset | Same |
 | `V` / `M` | Toggle Force Vectors / Audio | Same |

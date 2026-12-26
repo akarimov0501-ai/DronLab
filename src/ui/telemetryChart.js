@@ -1,5 +1,7 @@
 import { t } from './i18n.js';
 
+const RPM_COLORS = ['#38bdf8', '#ec4899', '#22c55e', '#f59e0b', '#a78bfa', '#f43f5e', '#2dd4bf', '#e2e8f0'];
+
 /**
  * Real-Time Oscilloscope Telemetry Plotter & 50Hz CSV Blackbox Flight Recorder
  */
@@ -23,12 +25,11 @@ export class TelemetryChart {
       rollTarget: [],
       rollActual: [],
       pitchActual: [],
-      m0: [],
-      m1: [],
-      m2: [],
-      m3: [],
+      rpm: [], // one array per rotor
       voltage: [],
       current: [],
+      throttle: [],
+      airspeed: [],
     };
 
     // Blackbox CSV recording state
@@ -39,6 +40,11 @@ export class TelemetryChart {
 
   setMode(mode) {
     this.mode = mode;
+  }
+
+  /** Empties the traces, e.g. when another aircraft takes over. */
+  clear() {
+    Object.values(this.buffers).forEach((b) => (b.length = 0));
   }
 
   pushSample(sample) {
@@ -52,12 +58,11 @@ export class TelemetryChart {
     push(this.buffers.rollTarget, sample.rollTarget);
     push(this.buffers.rollActual, sample.rollActual);
     push(this.buffers.pitchActual, sample.pitchActual);
-    push(this.buffers.m0, sample.rpm[0]);
-    push(this.buffers.m1, sample.rpm[1]);
-    push(this.buffers.m2, sample.rpm[2]);
-    push(this.buffers.m3, sample.rpm[3]);
-    push(this.buffers.voltage, sample.voltage);
-    push(this.buffers.current, sample.current);
+    this.rpmNames = sample.rpmNames;
+    sample.rpm.forEach((v, i) => push((this.buffers.rpm[i] ??= []), v));
+    for (const key of ['voltage', 'current', 'throttle', 'airspeed']) {
+      if (sample[key] !== null) push(this.buffers[key], sample[key]);
+    }
 
     if (this.recording) {
       this.logRows.push(sample);
@@ -90,19 +95,19 @@ export class TelemetryChart {
       'roll_deg',
       'roll_target_deg',
       'yaw_deg',
-      'm1_rpm',
-      'm2_rpm',
-      'm3_rpm',
-      'm4_rpm',
+      ...this.logRows[0].rpmNames.map((n) => `${n}_rpm`),
       'total_thrust_N',
       'voltage_V',
       'current_A',
+      'throttle_pct',
+      'airspeed_ms',
       'power_W',
       'wind_ms',
       'vrs_pct',
       'ground_effect_pct',
     ].join(',');
 
+    const num = (v) => (v === null ? '' : v.toFixed(2)); // empty cell: not modelled for this type
     const lines = this.logRows.map((r) =>
       [
         (r.time - this.recStartTime).toFixed(3),
@@ -117,13 +122,12 @@ export class TelemetryChart {
         r.rollActual.toFixed(2),
         r.rollTarget.toFixed(2),
         r.yawDeg.toFixed(2),
-        Math.round(r.rpm[0]),
-        Math.round(r.rpm[1]),
-        Math.round(r.rpm[2]),
-        Math.round(r.rpm[3]),
+        ...r.rpm.map((v) => Math.round(v)),
         r.totalThrust.toFixed(2),
-        r.voltage.toFixed(2),
-        r.current.toFixed(2),
+        num(r.voltage),
+        num(r.current),
+        num(r.throttle),
+        num(r.airspeed),
         r.powerW.toFixed(1),
         r.windSpd.toFixed(2),
         (r.vrs * 100).toFixed(1),
@@ -141,7 +145,8 @@ export class TelemetryChart {
     return true;
   }
 
-  render() {
+  /** @param spec airframe data, used for the axis ranges */
+  render(spec) {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
@@ -219,23 +224,28 @@ export class TelemetryChart {
         ['[±35°]', '#94a3b8'],
       ]);
     } else if (this.mode === 'MOTORS') {
-      drawSeries(this.buffers.m0, 0, 11500, '#38bdf8');
-      drawSeries(this.buffers.m2, 0, 11500, '#22c55e');
-      drawSeries(this.buffers.m3, 0, 11500, '#f59e0b');
-      drawSeries(this.buffers.m1, 0, 11500, '#ec4899');
+      const maxOmega = Math.max(spec.maxOmegaNom ?? 0, spec.rotorMaxOmega ?? 0) * (60 / (2 * Math.PI));
+      const top = Math.ceil((Math.max(maxOmega, spec.maxPropRPM ?? 0) * 1.05) / 500) * 500;
+      this.buffers.rpm.forEach((data, i) => drawSeries(data, 0, top, RPM_COLORS[i]));
       drawLegend([
-        ['M1', '#38bdf8'],
-        ['M3', '#22c55e'],
-        ['M4', '#f59e0b'],
-        ['M2', '#ec4899'],
-        ['[0..11.5k RPM]', '#94a3b8'],
+        ...this.buffers.rpm.map((_, i) => [this.rpmNames[i].toUpperCase(), RPM_COLORS[i]]),
+        [`[0..${top / 1000}k RPM]`, '#94a3b8'],
+      ]);
+    } else if (this.mode === 'POWER' && spec.cells) {
+      const [vMin, vMax] = [spec.cells * 3, spec.cells * 4.3];
+      const aMax = Math.max(20, Math.ceil((Math.max(...this.buffers.current) * 1.25) / 20) * 20);
+      drawSeries(this.buffers.voltage, vMin, vMax, '#facc15');
+      drawSeries(this.buffers.current, 0, aMax, '#f97316');
+      drawLegend([
+        [t('chVolt', { min: vMin.toFixed(0), max: vMax.toFixed(0) }), '#facc15'],
+        [t('chCurr', { max: aMax }), '#f97316'],
       ]);
     } else if (this.mode === 'POWER') {
-      drawSeries(this.buffers.voltage, 12.0, 17.2, '#facc15');
-      drawSeries(this.buffers.current, 0, 75, '#f97316');
+      drawSeries(this.buffers.throttle, 0, 100, '#facc15');
+      drawSeries(this.buffers.airspeed, 0, spec.vMax * 1.2, '#f97316');
       drawLegend([
-        [t('chVolt'), '#facc15'],
-        [t('chCurr'), '#f97316'],
+        [t('chThr'), '#facc15'],
+        [t('chAir', { max: (spec.vMax * 1.2).toFixed(0) }), '#f97316'],
       ]);
     }
   }

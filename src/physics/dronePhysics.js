@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /**
- * High-Fidelity 6-DOF Quadcopter Flight Dynamics Engine (Testbed Grade)
+ * High-Fidelity 6-DOF Multirotor Flight Dynamics Engine (any rotor count, quadcopter by default) (Testbed Grade)
  * Includes:
  *  - RK4 240Hz Rigid Body Dynamics (Quaternion attitude, Newton-Euler)
  *  - Dynamic Payload Mass & Center-of-Gravity (CoG) Shift -> real asymmetric torque & inertia recalculation
@@ -49,6 +49,14 @@ export const DRONE_SPECS = {
   // Thermal model
   motorThermalCap: 18.0,       // J/K per motor
   motorWindingR: 0.11,         // Ohms effective per motor
+  // Airframe-dependent settings that other multirotors override (see airframes.js)
+  cells: 4,                    // LiPo cells in series
+  hoverThrottle: 0.642,        // Feedforward for the empty aircraft at nominal voltage
+  payloadScale: 1,             // kg per unit of the 0..1.4 payload slider
+  bodyRadius: 0.32,            // m, collision radius
+  hoverTiltDeg: 30,
+  stabilizeTiltDeg: 38,
+  acroRateDeg: 300,
 };
 
 const D = DRONE_SPECS.armLength / Math.SQRT2;
@@ -60,6 +68,7 @@ export const MOTOR_CONFIG = [
   { id: 2, name: 'M3 (FL)', x: -D, z: -D, spin: +1 }, // Front-Left, CW
   { id: 3, name: 'M4 (RR)', x: +D, z: +D, spin: +1 }, // Rear-Right, CW
 ];
+DRONE_SPECS.rotors = MOTOR_CONFIG;
 
 function gaussianRand() {
   // Fast Box-Muller approximation (sum of 3 uniforms, zero mean, ~1 std)
@@ -67,8 +76,16 @@ function gaussianRand() {
 }
 
 export class DronePhysics {
-  constructor() {
-    this.position = new THREE.Vector3(0, DRONE_SPECS.skidHeight, 0);
+  /** @param {typeof DRONE_SPECS} spec airframe description; `spec.rotors` sets the rotor layout */
+  constructor(spec = DRONE_SPECS) {
+    this.spec = spec;
+    this.type = 'MULTIROTOR';
+    this.rotorCount = spec.rotors.length;
+    const perRotor = (value) => new Array(this.rotorCount).fill(value);
+    // Cell-count factor: every battery threshold below is written for a 4S pack
+    this.packScale = spec.cells / DRONE_SPECS.cells;
+
+    this.position = new THREE.Vector3(0, this.spec.skidHeight, 0);
     this.velocity = new THREE.Vector3(0, 0, 0);
     this.quaternion = new THREE.Quaternion(0, 0, 0, 1);
     this.angularVelocity = new THREE.Vector3(0, 0, 0); // Body frame (rad/s)
@@ -77,7 +94,7 @@ export class DronePhysics {
     this.payloadMass = 0.0;      // kg (0.0 .. 1.4 kg)
     this.cogOffsetX = 0.0;       // m (-0.04 .. +0.04 m)
     this.cogOffsetZ = 0.0;       // m (-0.04 .. +0.04 m)
-    this.motorHealth = [1, 1, 1, 1]; // 0..1 efficiency per motor (Fault injection!)
+    this.motorHealth = perRotor(1); // 0..1 efficiency per motor (Fault injection!)
 
     // Atmospheric environment (ISA model)
     this.fieldElevationM = 450;  // Tashkent ~450m elevation default!
@@ -90,23 +107,23 @@ export class DronePhysics {
     this.sensorNoiseEnabled = true;
 
     // Derived mass & inertia
-    this.totalMass = DRONE_SPECS.baseMass;
-    this.Ixx = DRONE_SPECS.baseIxx;
-    this.Iyy = DRONE_SPECS.baseIyy;
-    this.Izz = DRONE_SPECS.baseIzz;
+    this.totalMass = this.spec.baseMass;
+    this.Ixx = this.spec.baseIxx;
+    this.Iyy = this.spec.baseIyy;
+    this.Izz = this.spec.baseIzz;
     this.recomputeMassProperties();
 
-    // 4 individual motors
-    this.motorOmega = [0, 0, 0, 0];
-    this.motorCmdNorm = [0, 0, 0, 0];
-    this.motorThrust = [0, 0, 0, 0];
-    this.motorTempC = [22, 22, 22, 22];
+    // Individual motors
+    this.motorOmega = perRotor(0);
+    this.motorCmdNorm = perRotor(0);
+    this.motorThrust = perRotor(0);
+    this.motorTempC = perRotor(22);
 
     // Battery state
     this.batterySoc = 1.0;
-    this.batteryVoltage = 16.8;
-    this.batteryOcv = 16.8;
-    this.batteryCurrent = DRONE_SPECS.avionicsCurrentA;
+    this.batteryVoltage = 16.8 * this.packScale;
+    this.batteryOcv = this.batteryVoltage;
+    this.batteryCurrent = this.spec.avionicsCurrentA;
     this.batteryPowerW = 14.0;
     this.mahUsed = 0;
 
@@ -140,26 +157,33 @@ export class DronePhysics {
     this.obstacles = [];
   }
 
+  /** Height of the CoM above the ground when parked. */
+  get groundClearance() {
+    return this.spec.skidHeight;
+  }
+
   recomputeMassProperties() {
-    this.totalMass = DRONE_SPECS.baseMass + this.payloadMass;
+    // Payload bay size grows with the airframe
+    const bay = (this.spec.armLength / DRONE_SPECS.armLength) ** 2;
+    this.totalMass = this.spec.baseMass + this.payloadMass;
     // Parallel-axis theorem including CoG shift for both airframe & slung payload
     const cogR2 = this.cogOffsetX * this.cogOffsetX + this.cogOffsetZ * this.cogOffsetZ;
     this.Ixx =
-      DRONE_SPECS.baseIxx +
-      DRONE_SPECS.baseMass * this.cogOffsetZ * this.cogOffsetZ +
-      this.payloadMass * (0.005 + this.cogOffsetZ * this.cogOffsetZ);
+      this.spec.baseIxx +
+      this.spec.baseMass * this.cogOffsetZ * this.cogOffsetZ +
+      this.payloadMass * (0.005 * bay + this.cogOffsetZ * this.cogOffsetZ);
     this.Iyy =
-      DRONE_SPECS.baseIyy +
-      DRONE_SPECS.baseMass * cogR2 +
-      this.payloadMass * (0.004 + cogR2);
+      this.spec.baseIyy +
+      this.spec.baseMass * cogR2 +
+      this.payloadMass * (0.004 * bay + cogR2);
     this.Izz =
-      DRONE_SPECS.baseIzz +
-      DRONE_SPECS.baseMass * this.cogOffsetX * this.cogOffsetX +
-      this.payloadMass * (0.005 + this.cogOffsetX * this.cogOffsetX);
+      this.spec.baseIzz +
+      this.spec.baseMass * this.cogOffsetX * this.cogOffsetX +
+      this.payloadMass * (0.005 * bay + this.cogOffsetX * this.cogOffsetX);
   }
 
   setPayload(massKg, cogX = this.cogOffsetX, cogZ = this.cogOffsetZ) {
-    this.payloadMass = Math.max(0, Math.min(1.5, massKg));
+    this.payloadMass = Math.max(0, Math.min(1.5, massKg)) * this.spec.payloadScale;
     this.cogOffsetX = Math.max(-0.045, Math.min(0.045, cogX));
     this.cogOffsetZ = Math.max(-0.045, Math.min(0.045, cogZ));
     this.recomputeMassProperties();
@@ -171,13 +195,13 @@ export class DronePhysics {
   }
 
   reset(x = 0, z = 0, recharge = false) {
-    this.position.set(x, DRONE_SPECS.skidHeight, z);
+    this.position.set(x, this.spec.skidHeight, z);
     this.velocity.set(0, 0, 0);
     this.quaternion.set(0, 0, 0, 1);
     this.angularVelocity.set(0, 0, 0);
-    this.motorOmega = [0, 0, 0, 0];
-    this.motorCmdNorm = [0, 0, 0, 0];
-    this.motorThrust = [0, 0, 0, 0];
+    this.motorOmega.fill(0);
+    this.motorCmdNorm.fill(0);
+    this.motorThrust.fill(0);
     this.vrsIntensity = 0;
     this.isGrounded = true;
     this.crashed = false;
@@ -190,11 +214,9 @@ export class DronePhysics {
   rechargeBattery() {
     this.batterySoc = 1.0;
     this.mahUsed = 0;
-    this.batteryOcv = 16.8;
-    this.batteryVoltage = 16.8;
-    for (let i = 0; i < 4; i++) {
-      this.motorTempC[i] = this.ambientTempC;
-    }
+    this.batteryOcv = 16.8 * this.packScale;
+    this.batteryVoltage = this.batteryOcv;
+    this.motorTempC.fill(this.ambientTempC);
   }
 
   setObstacles(obstacles) {
@@ -213,13 +235,11 @@ export class DronePhysics {
 
   computeBatteryOCV(soc) {
     const s = Math.max(0, Math.min(1, soc));
-    if (s > 0.85) {
-      return 16.0 + ((s - 0.85) / 0.15) * 0.8;
-    } else if (s > 0.15) {
-      return 14.4 + ((s - 0.15) / 0.7) * 1.6;
-    } else {
-      return 13.0 + (s / 0.15) * 1.4;
-    }
+    let v4S;
+    if (s > 0.85) v4S = 16.0 + ((s - 0.85) / 0.15) * 0.8;
+    else if (s > 0.15) v4S = 14.4 + ((s - 0.15) / 0.7) * 1.6;
+    else v4S = 13.0 + (s / 0.15) * 1.4;
+    return v4S * this.packScale;
   }
 
   /**
@@ -292,8 +312,8 @@ export class DronePhysics {
    * Uses empirically validated 4-rotor mutual ground-cushion scaling (R / (2.6 * h_eff))
    */
   computeGroundEffect(altitude) {
-    const hEff = Math.max(0.08, altitude + DRONE_SPECS.rotorHeightOffset);
-    const ratio = DRONE_SPECS.propRadius / (2.6 * hEff);
+    const hEff = Math.max(0.08, altitude + this.spec.rotorHeightOffset);
+    const ratio = this.spec.propRadius / (2.6 * hEff);
     const denom = 1.0 - ratio * ratio;
     if (denom <= 0.05) return 1.38;
     return Math.min(1.38, Math.max(1.0, 1.0 / denom));
@@ -308,8 +328,8 @@ export class DronePhysics {
     const vVert = vRelWorld.y; // negative when descending
 
     // Actuator-disk induced hover velocity per rotor (m/s)
-    const discArea = Math.PI * DRONE_SPECS.propRadius * DRONE_SPECS.propRadius;
-    const hoverThrustPerRotor = (this.totalMass * DRONE_SPECS.gravity) / 4.0;
+    const discArea = Math.PI * this.spec.propRadius * this.spec.propRadius;
+    const hoverThrustPerRotor = (this.totalMass * this.spec.gravity) / this.rotorCount;
     const vh = Math.sqrt(hoverThrustPerRotor / Math.max(0.01, 2.0 * rho * discArea));
 
     // 1. Effective Translational Lift (ETL): up to +14% lift efficiency as forward airspeed rises vs v_h
@@ -335,7 +355,7 @@ export class DronePhysics {
 
   evaluateDerivatives(pos, vel, quat, omega, motorOmega, dtWindTime) {
     const m = this.totalMass;
-    const altitude = Math.max(0, pos.y - DRONE_SPECS.skidHeight);
+    const altitude = Math.max(0, pos.y - this.spec.skidHeight);
 
     const rho = this.computeAirDensity(altitude);
     const rhoRatio = rho / 1.225;
@@ -354,15 +374,15 @@ export class DronePhysics {
     let tauZ = 0;
     let netRotorSpin = 0;
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.rotorCount; i++) {
       const w = motorOmega[i];
       const w2 = w * w;
       const health = this.motorHealth[i];
-      const Ti = DRONE_SPECS.kT * rhoRatio * ge * inflow.thrustMult * health * w2;
-      const Qi = DRONE_SPECS.kQ * rhoRatio * health * w2;
+      const Ti = this.spec.kT * rhoRatio * ge * inflow.thrustMult * health * w2;
+      const Qi = this.spec.kQ * rhoRatio * health * w2;
 
       totalThrust += Ti;
-      const cfg = MOTOR_CONFIG[i];
+      const cfg = this.spec.rotors[i];
       // Lever arms relative to shifted Center of Gravity!
       const rx = cfg.x - this.cogOffsetX;
       const rz = cfg.z - this.cogOffsetZ;
@@ -378,38 +398,40 @@ export class DronePhysics {
     // Quadratic parasitic drag + linear rotor induced H-force drag in body frame
     const halfRho = 0.5 * rho;
     const fDragBody = new THREE.Vector3(
-      -halfRho * DRONE_SPECS.cdAreaX * Math.abs(vRelBody.x) * vRelBody.x -
-        DRONE_SPECS.inducedDragCoeff * vRelBody.x,
-      -halfRho * DRONE_SPECS.cdAreaY * Math.abs(vRelBody.y) * vRelBody.y,
-      -halfRho * DRONE_SPECS.cdAreaZ * Math.abs(vRelBody.z) * vRelBody.z -
-        DRONE_SPECS.inducedDragCoeff * vRelBody.z
+      -halfRho * this.spec.cdAreaX * Math.abs(vRelBody.x) * vRelBody.x -
+        this.spec.inducedDragCoeff * vRelBody.x,
+      -halfRho * this.spec.cdAreaY * Math.abs(vRelBody.y) * vRelBody.y,
+      -halfRho * this.spec.cdAreaZ * Math.abs(vRelBody.z) * vRelBody.z -
+        this.spec.inducedDragCoeff * vRelBody.z
     );
     const fDragWorld = fDragBody.applyQuaternion(quat);
 
     const accel = new THREE.Vector3(
       (fThrustWorld.x + fDragWorld.x) / m,
-      (fThrustWorld.y + fDragWorld.y) / m - DRONE_SPECS.gravity,
+      (fThrustWorld.y + fDragWorld.y) / m - this.spec.gravity,
       (fThrustWorld.z + fDragWorld.z) / m
     );
 
     // Gyroscopic precession torque: tau_gyro = -omega x H_r, where H_r = (0, -J_r * sum(spin_i * w_i), 0)
     // => tau_gyro = (-J_r * netRotorSpin * omega.z, 0, +J_r * netRotorSpin * omega.x)
-    const gyroScale = DRONE_SPECS.rotorInertia * netRotorSpin;
+    const gyroScale = this.spec.rotorInertia * netRotorSpin;
     const tauGyroX = -gyroScale * omega.z;
     const tauGyroZ = gyroScale * omega.x;
 
     // Blade flapping pitch-up & roll-back moment proportional to horizontal airspeed
-    const tauFlapX = -DRONE_SPECS.bladeFlapPitchCoeff * vRelBody.z * (totalThrust / 14.0);
-    const tauFlapZ = DRONE_SPECS.bladeFlapPitchCoeff * vRelBody.x * (totalThrust / 14.0);
+    const tauFlapX = -this.spec.bladeFlapPitchCoeff * vRelBody.z * (totalThrust / 14.0);
+    const tauFlapZ = this.spec.bladeFlapPitchCoeff * vRelBody.x * (totalThrust / 14.0);
 
     // VRS turbulent aerodynamic buffeting torque
-    const vrsBuffetX = inflow.vrs * 0.16 * Math.sin(dtWindTime * 19.7 + 0.5);
-    const vrsBuffetZ = inflow.vrs * 0.16 * Math.cos(dtWindTime * 23.1);
+    const buffet =
+      (0.16 * (this.spec.baseMass * this.spec.armLength)) / (DRONE_SPECS.baseMass * DRONE_SPECS.armLength);
+    const vrsBuffetX = inflow.vrs * buffet * Math.sin(dtWindTime * 19.7 + 0.5);
+    const vrsBuffetZ = inflow.vrs * buffet * Math.cos(dtWindTime * 23.1);
 
     // Rotational aerodynamic damping
-    const tauAeroX = -DRONE_SPECS.rotDragX * omega.x * (1 + Math.abs(omega.x));
-    const tauAeroY = -DRONE_SPECS.rotDragY * omega.y * (1 + Math.abs(omega.y));
-    const tauAeroZ = -DRONE_SPECS.rotDragZ * omega.z * (1 + Math.abs(omega.z));
+    const tauAeroX = -this.spec.rotDragX * omega.x * (1 + Math.abs(omega.x));
+    const tauAeroY = -this.spec.rotDragY * omega.y * (1 + Math.abs(omega.y));
+    const tauAeroZ = -this.spec.rotDragZ * omega.z * (1 + Math.abs(omega.z));
 
     // Euler rotational dynamics
     const IwX = this.Ixx * omega.x;
@@ -462,45 +484,46 @@ export class DronePhysics {
     this.batteryOcv = ocv;
 
     const canSpin = this.armed && !this.crashed && this.batterySoc > 0.002;
-    const voltageScale = Math.max(0.55, this.batteryVoltage / DRONE_SPECS.batteryNominalV);
-    const maxOmegaCurrent = DRONE_SPECS.maxOmegaNom * voltageScale;
+    const voltageScale = Math.max(0.55, this.batteryVoltage / this.spec.batteryNominalV);
+    const maxOmegaCurrent = this.spec.maxOmegaNom * voltageScale;
 
     let totalElecPowerW = 0;
     const airspeed = this.velocity.length();
     const rhoRatioPower = this.airDensity / 1.225;
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.rotorCount; i++) {
       const health = this.motorHealth[i];
       const cmd = canSpin && health > 0.01 ? Math.max(0, Math.min(1, motorCmds[i])) : 0;
       this.motorCmdNorm[i] = cmd;
       const targetOmega = cmd * maxOmegaCurrent * Math.sqrt(health);
 
-      const alphaLag = Math.min(1.0, dt / DRONE_SPECS.motorTau);
+      const alphaLag = Math.min(1.0, dt / this.spec.motorTau);
       this.motorOmega[i] += (targetOmega - this.motorOmega[i]) * alphaLag;
 
       const w = this.motorOmega[i];
       // Mechanical shaft power scales with air density (rhoRatio) and rotor health: P = Q * omega
-      const mechPower = DRONE_SPECS.kQ * rhoRatioPower * health * w * w * w;
+      const mechPower = this.spec.kQ * rhoRatioPower * health * w * w * w;
       const elecPower = mechPower / 0.76 + (cmd > 0.02 ? 2.5 : 0);
       totalElecPowerW += elecPower;
 
       // Thermal update (ambient depends on ISA temperature!)
-      const motorCurrent = elecPower / Math.max(12.0, this.batteryVoltage);
-      const heatIn = motorCurrent * motorCurrent * DRONE_SPECS.motorWindingR;
-      const coolCoeff = 0.22 + 0.00055 * w + 0.028 * airspeed;
+      const motorCurrent = elecPower / Math.max(12.0 * this.packScale, this.batteryVoltage);
+      const heatIn = motorCurrent * motorCurrent * this.spec.motorWindingR;
+      const coolCoeff =
+        (0.22 + 0.00055 * w + 0.028 * airspeed) * (this.spec.motorThermalCap / DRONE_SPECS.motorThermalCap);
       const heatOut = coolCoeff * (this.motorTempC[i] - this.ambientTempC);
-      this.motorTempC[i] += ((heatIn - heatOut) / DRONE_SPECS.motorThermalCap) * dt;
+      this.motorTempC[i] += ((heatIn - heatOut) / this.spec.motorThermalCap) * dt;
     }
 
-    const totalPower = totalElecPowerW + DRONE_SPECS.avionicsCurrentA * ocv;
-    const estCurrent = totalPower / Math.max(11.5, this.batteryVoltage);
+    const totalPower = totalElecPowerW + this.spec.avionicsCurrentA * ocv;
+    const estCurrent = totalPower / Math.max(11.5 * this.packScale, this.batteryVoltage);
     this.batteryCurrent = estCurrent;
     this.batteryPowerW = totalPower;
-    this.batteryVoltage = Math.max(11.5, ocv - estCurrent * DRONE_SPECS.batteryInternalR);
+    this.batteryVoltage = Math.max(11.5 * this.packScale, ocv - estCurrent * this.spec.batteryInternalR);
 
     const dAh = (estCurrent * dt) / 3600;
     this.mahUsed += dAh * 1000;
-    this.batterySoc = Math.max(0, this.batterySoc - dAh / DRONE_SPECS.batteryCapacityAh);
+    this.batterySoc = Math.max(0, this.batterySoc - dAh / this.spec.batteryCapacityAh);
 
     // 2. RK4 Integration
     const k1 = this.evaluateDerivatives(
@@ -575,10 +598,10 @@ export class DronePhysics {
     this.lastAccelWorld.copy(k1.dVel);
 
     const rhoRatio = this.airDensity / 1.225;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.rotorCount; i++) {
       const w = this.motorOmega[i];
       this.motorThrust[i] =
-        DRONE_SPECS.kT * rhoRatio * this.groundEffectFactor * k1.meta.thrustMult * this.motorHealth[i] * w * w;
+        this.spec.kT * rhoRatio * this.groundEffectFactor * k1.meta.thrustMult * this.motorHealth[i] * w * w;
     }
 
     // 3. Collisions
@@ -589,7 +612,7 @@ export class DronePhysics {
   }
 
   updateSensors() {
-    const trueAlt = Math.max(0, this.position.y - DRONE_SPECS.skidHeight);
+    const trueAlt = Math.max(0, this.position.y - this.spec.skidHeight);
     const trueAngles = this.getEulerAngles();
 
     if (!this.sensorNoiseEnabled) {
@@ -603,7 +626,7 @@ export class DronePhysics {
     }
 
     // Realistic MEMS IMU + Barometer + Optical/GPS fused noise levels
-    const vib = 0.5 + 0.5 * (this.motorOmega[0] / DRONE_SPECS.maxOmegaNom);
+    const vib = 0.5 + 0.5 * (this.motorOmega[0] / this.spec.maxOmegaNom);
     this.sensors.altitude = Math.max(0, trueAlt + gaussianRand() * 0.035);
     this.sensors.velocity.set(
       this.velocity.x + gaussianRand() * 0.025,
@@ -621,7 +644,7 @@ export class DronePhysics {
   }
 
   resolveCollisions(dt) {
-    const minY = DRONE_SPECS.skidHeight;
+    const minY = this.spec.skidHeight;
     const upWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quaternion);
 
     if (this.position.y <= minY) {
@@ -655,7 +678,7 @@ export class DronePhysics {
       this.isGrounded = false;
     }
 
-    const droneRadius = 0.32;
+    const droneRadius = this.spec.bodyRadius;
     for (let i = 0; i < this.obstacles.length; i++) {
       const obs = this.obstacles[i];
       if (obs.type === 'box') {

@@ -1,7 +1,4 @@
-import { DronePhysics, DRONE_SPECS } from './physics/dronePhysics.js';
-import { FlightController } from './physics/flightController.js';
-import { FixedWingPhysics, FIXED_WING_SPECS } from './physics/fixedWingPhysics.js';
-import { FixedWingController } from './physics/fixedWingController.js';
+import { aircraftById } from './aircraft.js';
 import { EngineLabPhysics } from './physics/engineLabPhysics.js';
 import { DroneScene } from './scene/droneScene.js';
 import { EngineLabScene } from './scene/engineLabScene.js';
@@ -9,16 +6,13 @@ import { DroneAudio } from './audio/droneAudio.js';
 import { InputManager } from './ui/input.js';
 import { TelemetryChart } from './ui/telemetryChart.js';
 import { LabChart } from './ui/labChart.js';
+import { AircraftPicker } from './ui/aircraftPicker.js';
 import { TouchSticks } from './ui/touchControls.js';
 import { MobileLayout, isTouch } from './ui/mobileLayout.js';
 import { t, setLang, getLang, applyStaticTranslations } from './ui/i18n.js';
 
-// Core simulation modules (Dual-Aircraft Proving Ground + 3D Propulsion Test Lab!)
+// Core simulation modules (proving ground + 3D propulsion test lab)
 const container = document.getElementById('canvas-container');
-const quadDrone = new DronePhysics();
-const quadCtrl = new FlightController();
-const fwPlane = new FixedWingPhysics();
-const fwCtrl = new FixedWingController();
 const engineLab = new EngineLabPhysics();
 engineLab.throttleCmd = 0.35;
 
@@ -27,9 +21,6 @@ const labScene3d = new EngineLabScene(scene3d.renderer, container);
 const audio = new DroneAudio();
 const scope = new TelemetryChart(document.getElementById('scope-canvas'));
 const labChart = new LabChart(document.getElementById('lab-canvas'));
-
-quadDrone.setObstacles(scene3d.obstacles);
-fwPlane.setObstacles(scene3d.obstacles);
 
 // Dynamically sync topbar height to CSS so side panels NEVER overlap on any screen width!
 const topbarEl = document.querySelector('.hud-topbar');
@@ -44,10 +35,30 @@ if (typeof ResizeObserver !== 'undefined' && topbarEl) {
 window.addEventListener('resize', syncTopbarHeight);
 syncTopbarHeight();
 
-// Active workspace mode: 'QUADCOPTER' | 'FIXED_WING' | 'LAB'
+// Physics + controller per aircraft type, created the first time a type is flown
+const flights = new Map();
+let pidGains = null; // set once the PID sliders are touched
+
+function flightOf(id) {
+  let flight = flights.get(id);
+  if (!flight) {
+    const craft = aircraftById(id);
+    flight = { craft, aircraft: craft.createPhysics(), controller: craft.createController() };
+    flight.aircraft.setObstacles(scene3d.obstacles);
+    if (pidGains) flight.controller.setPIDGains(pidGains);
+    flights.set(id, flight);
+  }
+  return flight;
+}
+
+// Active workspace: 'LAB' or an aircraft id from the catalogue
 let activeType = 'FIXED_WING';
-let activeAircraft = fwPlane;
-let activeController = fwCtrl;
+let craft = aircraftById(activeType);
+let activeAircraft = null;
+let activeController = null;
+const hasWing = () => craft.family !== 'MULTI';
+const hasRotors = () => craft.family !== 'FIXED';
+const isElectric = () => craft.family === 'MULTI' || craft.spec.energy === 'BATTERY';
 let toastMsg = '';
 let toastTimer = 0;
 
@@ -61,7 +72,9 @@ const els = {
   langBtns: document.querySelectorAll('#lang-selector button'),
   flightOnly: document.querySelectorAll('.flight-only'),
   labOnly: document.querySelectorAll('.lab-only'),
-  aircraftBtns: document.querySelectorAll('#aircraft-selector button'),
+  btnCraft: document.getElementById('btn-craft'),
+  craftName: document.getElementById('craft-name'),
+  btnLab: document.getElementById('btn-lab'),
   modeBtns: document.querySelectorAll('#mode-selector button'),
   modeBtn1: document.getElementById('mode-btn-1'),
   modeBtn2: document.getElementById('mode-btn-2'),
@@ -120,8 +133,11 @@ const els = {
   valPower: document.getElementById('val-power'),
   quadMotorsSection: document.getElementById('quad-motors-section'),
   fwPropulsionSection: document.getElementById('fw-propulsion-section'),
-  motorItems: document.querySelectorAll('.motor-item[data-m]'),
-  faultBtns: document.querySelectorAll('.fault-btn[data-fault]'),
+  lblMotors: document.getElementById('lbl-motors'),
+  motorsList: document.getElementById('motors-list'),
+  lblFwProp: document.getElementById('lbl-fw-prop'),
+  lblFwEle: document.getElementById('lbl-fw-ele'),
+  lblFwRud: document.getElementById('lbl-fw-rud'),
   fwRpm: document.getElementById('fw-rpm'),
   fwRpmBar: document.getElementById('fw-rpm-bar'),
   fwThrustN: document.getElementById('fw-thrust-n'),
@@ -227,7 +243,7 @@ const els = {
   lblLabTemp: document.getElementById('lbl-lab-temp'),
 };
 
-function syncEnvironmentToBoth() {
+function syncEnvironment() {
   const spd = parseFloat(els.slWindSpd.value);
   const dir = parseFloat(els.slWindDir.value);
   const turb = parseFloat(els.slTurb.value) / 100;
@@ -235,7 +251,7 @@ function syncEnvironmentToBoth() {
   const temp = parseFloat(els.slTemp.value);
   const noise = els.chkSensorNoise.checked;
 
-  [quadDrone, fwPlane].forEach((a) => {
+  flights.forEach(({ aircraft: a }) => {
     a.windSpeed = spd;
     a.windDirDeg = dir;
     a.turbulence = turb;
@@ -246,31 +262,47 @@ function syncEnvironmentToBoth() {
 }
 
 function refreshDynamicLabels() {
-  const isFW = activeType === 'FIXED_WING' || (activeType === 'LAB' && activeAircraft === fwPlane);
-  els.modeBtn1.textContent = isFW ? t('modeAuto') : t('modeHover');
-  els.modeBtn2.textContent = isFW ? t('modeFbw') : t('modeStabilize');
-  els.modeBtn3.textContent = isFW ? t('modeManual') : t('modeAcro');
+  const wing = hasWing();
+  const isVtol = craft.family === 'VTOL';
+  const { spec } = craft;
+  const modes = {
+    MULTI: ['modeHover', 'modeStabilize', 'modeAcro'],
+    FIXED: ['modeAuto', 'modeFbw', 'modeManual'],
+    VTOL: ['modeAuto', 'modeHover', 'modeFbw'],
+  }[craft.family];
+  [els.modeBtn1, els.modeBtn2, els.modeBtn3].forEach((btn, i) => (btn.textContent = t(modes[i])));
 
-  els.lblSpdTitle.textContent = isFW ? t('lblSpdFw') : t('lblSpdQuad');
-  els.lblThrustTitle.textContent = isFW ? t('lblThrustFw') : t('lblThrustQuad');
+  els.craftName.textContent = t(`name_${craft.id}`);
 
-  els.lblAero1.textContent = isFW ? t('aeroAoa') : t('aeroGe');
-  els.lblAero2.textContent = isFW ? t('aeroLd') : t('aeroEtl');
-  els.lblAero3.textContent = isFW ? t('aeroStall') : t('aeroVrs');
+  els.lblSpdTitle.textContent = wing ? t('lblSpdFw') : t('lblSpdQuad');
+  els.lblThrustTitle.textContent = isVtol ? t('lblLiftTotal') : wing ? t('lblThrustFw') : t('lblThrustQuad');
 
-  els.lblEnergyTitle.textContent = isFW ? t('energyFuelTitle') : t('energyBatTitle');
-  els.lblE1.textContent = isFW ? t('ePusher') : t('eVolt');
-  els.lblE2.textContent = isFW ? t('eFuelRem') : t('eSoc');
-  els.lblE3.textContent = isFW ? t('eFuelFlow') : t('ePower');
+  els.lblAero1.textContent = wing ? t('aeroAoa') : t('aeroGe');
+  els.lblAero2.textContent = wing ? t('aeroLd') : t('aeroEtl');
+  els.lblAero3.textContent = isVtol ? t('aeroPhase') : wing ? t('aeroStall') : t('aeroVrs');
 
-  els.btnTestAlt.textContent = isFW ? t('testAltFw') : t('testAltQuad');
-  els.btnTestRoll.textContent = isFW ? t('testRollFw') : t('testRollQuad');
-  els.btnTestSquare.textContent = isFW ? t('testSqFw') : t('testSqQuad');
+  const pack = wing ? `${spec.batteryWh} Wh` : `${spec.cells}S • ${(spec.batteryCapacityAh * 1000).toFixed(0)} mAh`;
+  els.lblEnergyTitle.textContent = isElectric() ? t('energyBatTitle', { pack }) : t('energyFuelTitle');
+  els.lblE1.textContent = wing ? t('ePusher') : t('eVolt');
+  els.lblE2.textContent = isElectric() ? t('eSoc') : t('eFuelRem');
+  els.lblE3.textContent = !wing ? t('ePower') : isElectric() ? t('ePowerTemp') : t('eFuelFlow');
 
-  els.hintPitch.textContent = isFW ? t('hintPitchFw') : t('hintPitchQuad');
-  els.hintRoll.textContent = isFW ? t('hintRollFw') : t('hintRollQuad');
-  els.hintThr.textContent = isFW ? t('hintThrFw') : t('hintThrQuad');
-  els.hintYaw.textContent = isFW ? t('hintYawFw') : t('hintYawQuad');
+  els.lblMotors.textContent = t('subQuadMotors', { n: spec.rotors?.length ?? 0 });
+  els.lblFwProp.textContent = isElectric() ? t('subElProp') : t('subFwProp');
+  els.lblFwEle.textContent = craft.id === 'FIXED_WING' ? t('fwEle') : t('elevatorName');
+  els.lblFwRud.textContent = craft.id === 'FIXED_WING' ? t('fwRud') : t('hintYawFw');
+  labelMotors();
+
+  els.btnTestAlt.textContent = wing ? t('testAltFw') : t('testAltQuad');
+  els.btnTestRoll.textContent = wing ? t('testRollFw') : t('testRollQuad');
+  els.btnTestSquare.textContent = wing ? t('testSqFw', { r: spec.loiterRadius }) : t('testSqQuad');
+
+  // A quadplane is flown like a multirotor while it hovers
+  const wingSticks = wing && !(isVtol && activeController?.mode === 'STABILIZE');
+  els.hintPitch.textContent = wingSticks ? t('hintPitchFw') : t('hintPitchQuad');
+  els.hintRoll.textContent = wingSticks ? t('hintRollFw') : t('hintRollQuad');
+  els.hintThr.textContent = wingSticks ? t('hintThrFw') : t('hintThrQuad');
+  els.hintYaw.textContent = wingSticks ? t('hintYawFw') : t('hintYawQuad');
 
   els.stickL1.textContent = `↕ ${els.hintThr.textContent}`;
   els.stickL2.textContent = `↔ ${els.hintYaw.textContent}`;
@@ -297,6 +329,7 @@ function refreshDynamicLabels() {
 
 function applyLanguageUI(lang) {
   setLang(lang);
+  picker.render();
   els.langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
   refreshDynamicLabels();
   syncTopbarHeight();
@@ -309,9 +342,11 @@ els.langBtns.forEach((btn) =>
 function switchAircraft(type) {
   activeType = type;
   const isLab = type === 'LAB';
-  const isFW = type === 'FIXED_WING';
+  // A recording belongs to one aircraft: its columns depend on the rotor count
+  if (scope.recording) toggleRecording();
 
-  els.aircraftBtns.forEach((b) => b.classList.toggle('active', b.dataset.aircraft === type));
+  els.btnCraft.classList.toggle('active', !isLab);
+  els.btnLab.classList.toggle('active', isLab);
   els.flightOnly.forEach((el) => el.classList.toggle('hidden', isLab));
   els.labOnly.forEach((el) => el.classList.toggle('hidden', !isLab));
   els.fpvOverlay.classList.toggle('hidden', isLab);
@@ -327,27 +362,30 @@ function switchAircraft(type) {
     return;
   }
 
-  activeAircraft = isFW ? fwPlane : quadDrone;
-  activeController = isFW ? fwCtrl : quadCtrl;
-  scene3d.setAircraftType(type);
+  ({ craft, aircraft: activeAircraft, controller: activeController } = flightOf(type));
+  scene3d.setAircraft(craft);
+  scope.clear();
+  picker.render(type);
 
-  els.quadMotorsSection.style.display = isFW ? 'none' : 'block';
-  els.fwPropulsionSection.style.display = isFW ? 'block' : 'none';
+  els.quadMotorsSection.style.display = hasRotors() ? 'block' : 'none';
+  els.fwPropulsionSection.style.display = hasWing() ? 'block' : 'none';
+  els.fwRud.parentElement.style.display = craft.spec.cNDeltaR ? '' : 'none';
+  els.fwGear.parentElement.style.display = craft.spec.retractableGear ? '' : 'none';
+  buildMotorList();
 
   refreshDynamicLabels();
   syncPayload();
-  syncEnvironmentToBoth();
+  syncEnvironment();
 
-  if (isFW) {
-    fwPlane.reset(true);
-    fwCtrl.mode = 'HOVER';
-    fwCtrl.loiterActive = true;
-    fwCtrl.targetAltitude = 28.0;
-    fwCtrl.targetAirspeed = 28.0;
-    fwCtrl.resetIntegrators();
+  resetAircraft();
+  if (craft.airborneStart) {
+    activeAircraft.reset(true);
+    activeController.parked = false;
+    activeController.loiterActive = true;
+    activeController.targetAltitude = craft.spec.cruiseAltitude;
+    activeController.targetAirspeed = craft.spec.vCruise;
   } else {
-    quadDrone.reset(0, 0, false);
-    quadCtrl.triggerTakeoff(0);
+    activeController.triggerTakeoff(0);
   }
   setModeUI('HOVER');
   syncTopbarHeight();
@@ -355,6 +393,7 @@ function switchAircraft(type) {
 
 function setModeUI(mode) {
   activeController.setMode(mode);
+  refreshDynamicLabels();
   els.modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
 }
 
@@ -382,62 +421,106 @@ function resetAircraft() {
     engineLab.coolDown();
     return;
   }
-  if (activeType === 'FIXED_WING') {
-    fwPlane.reset(false);
-    fwPlane.engineHealth = 1.0;
-    updateFwFaultUI();
-    fwCtrl.stopTest();
-    fwCtrl.autoTakeoff = false;
-    fwCtrl.autoLand = false;
-    fwCtrl.loiterActive = false;
-    fwCtrl.manualThrottle = 0;
-    fwCtrl.resetIntegrators();
+  const a = activeAircraft;
+  const c = activeController;
+  if (hasWing()) {
+    a.reset(false);
+    a.engineHealth = 1.0;
+    c.loiterActive = false;
+    c.manualThrottle = 0;
+    c.parked = craft.family === 'FIXED';
   } else {
-    quadDrone.reset(0, 0, false);
-    quadDrone.motorHealth = [1, 1, 1, 1];
-    updateFaultButtonsUI();
-    quadCtrl.stopTest();
-    quadCtrl.resetIntegrators();
-    quadCtrl.targetAltitude = 0;
-    quadCtrl.autoTakeoff = false;
-    quadCtrl.autoLand = false;
+    a.reset(0, 0, false);
   }
+  if (hasRotors()) {
+    a.motorHealth.fill(1);
+    c.targetAltitude = 0;
+  }
+  if (craft.family === 'VTOL') {
+    c.phase = 'HOVER';
+    c.hoverAltitude = 0;
+  }
+  c.stopTest();
+  c.autoTakeoff = false;
+  c.autoLand = false;
+  c.resetIntegrators();
+  updateFaultUI();
   scene3d.clearTrail();
 }
 
-function updateFaultButtonsUI() {
-  els.faultBtns.forEach((btn) => {
-    const idx = parseInt(btn.dataset.fault, 10);
-    const h = quadDrone.motorHealth[idx];
-    btn.classList.remove('degraded', 'cut');
-    if (h >= 0.95) btn.textContent = '100%';
-    else if (h >= 0.4) {
-      btn.textContent = '50%';
-      btn.classList.add('degraded');
-    } else {
-      btn.textContent = '0% OFF';
-      btn.classList.add('cut');
-    }
+/** One row per rotor, front to back; with two columns the list is a plan view of the airframe. */
+function buildMotorList() {
+  const rotors = craft.spec.rotors ?? [];
+  const dense = rotors.length > 4;
+  const order = [...rotors].sort((p, q) => (Math.abs(p.z - q.z) > 0.01 ? p.z - q.z : dense ? p.x - q.x : q.x - p.x));
+  els.motorsList.classList.toggle('dense', dense);
+  els.motorsList.innerHTML = order
+    .map(
+      ({ id }) => `<div class="motor-item" data-m="${id}">
+        <div class="motor-top">
+          <span class="m-name"></span>
+          <div class="motor-top-right">
+            <strong class="m-rpm">0 RPM</strong>
+            <button class="fault-btn" data-fault="${id}">100%</button>
+          </div>
+        </div>
+        <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
+        <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
+      </div>`
+    )
+    .join('');
+}
+
+function labelMotors() {
+  const rotors = craft.spec.rotors ?? [];
+  els.motorsList.querySelectorAll('.motor-item').forEach((item) => {
+    const { id, spin } = rotors[item.dataset.m];
+    item.querySelector('.m-name').textContent = rotors.length === 4 ? t(`m${id + 1}Name`) : `M${id + 1} ${spin > 0 ? '↻' : '↺'}`;
   });
 }
 
-function updateFwFaultUI() {
-  const h = fwPlane.engineHealth;
-  els.btnFwFault.classList.remove('degraded', 'cut');
-  if (h >= 0.95) els.btnFwFault.textContent = '100%';
-  else if (h >= 0.4) {
-    els.btnFwFault.textContent = '50%';
-    els.btnFwFault.classList.add('degraded');
-  } else {
-    els.btnFwFault.textContent = '0% OFF';
-    els.btnFwFault.classList.add('cut');
+function showHealth(btn, h) {
+  btn.classList.toggle('degraded', h < 0.95 && h >= 0.4);
+  btn.classList.toggle('cut', h < 0.4);
+  btn.textContent = h >= 0.95 ? '100%' : h >= 0.4 ? '50%' : '0% OFF';
+}
+const nextHealth = (h) => (h > 0.75 ? 0.5 : h > 0.1 ? 0.0 : 1.0);
+
+function updateFaultUI() {
+  if (hasWing()) showHealth(els.btnFwFault, activeAircraft.engineHealth);
+  els.motorsList.querySelectorAll('.fault-btn').forEach((btn) => showHealth(btn, activeAircraft.motorHealth[btn.dataset.fault]));
+}
+
+function takeoff() {
+  const a = activeAircraft;
+  if (a.crashed) {
+    if (hasWing()) a.reset(false);
+    else a.reset(a.position.x, a.position.z, false);
   }
+  a.prepareTakeoff?.();
+  activeController.triggerTakeoff(Math.max(0, a.position.y - a.groundClearance));
+  setModeUI('HOVER');
+}
+
+function land() {
+  activeController.triggerLand();
+  setModeUI('HOVER');
+}
+
+function toggleRecording() {
+  const rec = scope.toggleRecording(activeAircraft.simTime);
+  els.btnRec.textContent = rec ? t('btnRecStop') : t('btnRecStart');
+  els.btnRec.classList.toggle('btn-rec-active', rec);
 }
 
 // --- FLIGHT EVENT LISTENERS ---
-els.aircraftBtns.forEach((btn) =>
-  btn.addEventListener('click', () => switchAircraft(btn.dataset.aircraft))
-);
+const picker = new AircraftPicker({
+  dialog: document.getElementById('craft-picker'),
+  button: els.btnCraft,
+  onOpen: () => mobile.setSheet(''),
+  onPick: (id) => switchAircraft(id),
+});
+els.btnLab.addEventListener('click', () => switchAircraft('LAB'));
 
 els.tabBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -457,50 +540,34 @@ els.scopeBtns.forEach((btn) => {
 els.modeBtns.forEach((btn) => btn.addEventListener('click', () => setModeUI(btn.dataset.mode)));
 els.camBtns.forEach((btn) => btn.addEventListener('click', () => setCamUI(btn.dataset.cam)));
 
-els.btnTakeoff.addEventListener('click', () => {
-  if (activeAircraft.crashed) {
-    if (activeType === 'FIXED_WING') fwPlane.reset(false);
-    else quadDrone.reset(quadDrone.position.x, quadDrone.position.z, false);
-  }
-  const baseH = activeType === 'FIXED_WING' ? FIXED_WING_SPECS.gearHeight : DRONE_SPECS.skidHeight;
-  activeController.triggerTakeoff(Math.max(0, activeAircraft.position.y - baseH));
-  setModeUI('HOVER');
-});
-els.btnLand.addEventListener('click', () => {
-  activeController.triggerLand();
-  setModeUI('HOVER');
-});
+els.btnTakeoff.addEventListener('click', takeoff);
+els.btnLand.addEventListener('click', land);
 els.btnReset.addEventListener('click', resetAircraft);
 els.btnAudio.addEventListener('click', toggleAudio);
 els.btnRecharge.addEventListener('click', () => {
-  quadDrone.rechargeBattery();
-  fwPlane.refuel();
-  updateFwFaultUI();
+  flights.forEach(({ aircraft }) => (aircraft.refuel ? aircraft.refuel() : aircraft.rechargeBattery()));
+  updateFaultUI();
 });
 
-els.faultBtns.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const idx = parseInt(btn.dataset.fault, 10);
-    const cur = quadDrone.motorHealth[idx];
-    quadDrone.motorHealth[idx] = cur > 0.75 ? 0.5 : cur > 0.1 ? 0.0 : 1.0;
-    updateFaultButtonsUI();
-  });
+els.motorsList.addEventListener('click', (e) => {
+  const btn = e.target.closest('.fault-btn');
+  if (!btn) return;
+  const health = activeAircraft.motorHealth;
+  health[btn.dataset.fault] = nextHealth(health[btn.dataset.fault]);
+  updateFaultUI();
 });
 
 els.btnFwFault.addEventListener('click', () => {
-  const cur = fwPlane.engineHealth;
-  fwPlane.engineHealth = cur > 0.75 ? 0.5 : cur > 0.1 ? 0.0 : 1.0;
-  updateFwFaultUI();
+  activeAircraft.engineHealth = nextHealth(activeAircraft.engineHealth);
+  updateFaultUI();
 });
 
 function syncPayload() {
   const m = parseFloat(els.slPayload.value);
   const cx = parseFloat(els.slCogX.value) / 100;
   const cz = parseFloat(els.slCogZ.value) / 100;
-  quadDrone.setPayload(m, cx, cz);
-  fwPlane.setPayload(m, cx, cz);
-  const dispMass = activeType === 'FIXED_WING' ? m * 20 : m;
-  els.lblPayload.textContent = `${dispMass.toFixed(activeType === 'FIXED_WING' ? 1 : 2)} kg`;
+  activeAircraft.setPayload(m, cx, cz);
+  els.lblPayload.textContent = `${(m * craft.spec.payloadScale).toFixed(craft.spec.payloadScale > 1.5 ? 1 : 2)} kg`;
   els.lblCogX.textContent = `${els.slCogX.value} cm`;
   els.lblCogZ.textContent = `${els.slCogZ.value} cm`;
 }
@@ -510,26 +577,26 @@ els.slCogZ.addEventListener('input', syncPayload);
 
 els.slWindSpd.addEventListener('input', (e) => {
   els.lblWindSpd.textContent = `${parseFloat(e.target.value).toFixed(1)} m/s`;
-  syncEnvironmentToBoth();
+  syncEnvironment();
 });
 els.slWindDir.addEventListener('input', (e) => {
   els.lblWindDir.textContent = `${parseFloat(e.target.value).toFixed(0)}°`;
-  syncEnvironmentToBoth();
+  syncEnvironment();
 });
 els.slTurb.addEventListener('input', (e) => {
   els.lblTurb.textContent = `${e.target.value}%`;
-  syncEnvironmentToBoth();
+  syncEnvironment();
 });
 els.btnGust.addEventListener('click', () => activeAircraft.triggerGustPulse(12.0, 2.8));
 els.slElev.addEventListener('input', (e) => {
   els.lblElev.textContent = `${parseFloat(e.target.value).toFixed(0)} m`;
-  syncEnvironmentToBoth();
+  syncEnvironment();
 });
 els.slTemp.addEventListener('input', (e) => {
   els.lblTemp.textContent = `${parseFloat(e.target.value).toFixed(0)}°C`;
-  syncEnvironmentToBoth();
+  syncEnvironment();
 });
-els.chkSensorNoise.addEventListener('change', syncEnvironmentToBoth);
+els.chkSensorNoise.addEventListener('change', syncEnvironment);
 els.chkVectors.addEventListener('change', (e) => scene3d.setShowVectors(e.target.checked));
 els.chkTrail.addEventListener('change', (e) => scene3d.setShowTrail(e.target.checked));
 els.btnClearTrail.addEventListener('click', () => scene3d.clearTrail());
@@ -555,8 +622,8 @@ function syncPIDSliders() {
     rateKd: parseFloat(els.slKd.value),
     angleKp: parseFloat(els.slAkp.value),
   };
-  quadCtrl.setPIDGains(gains);
-  fwCtrl.setPIDGains(gains);
+  pidGains = gains;
+  flights.forEach(({ controller }) => controller.setPIDGains(gains));
   els.lblKp.textContent = gains.rateKp.toFixed(2);
   els.lblKi.textContent = gains.rateKi.toFixed(2);
   els.lblKd.textContent = gains.rateKd.toFixed(4);
@@ -567,8 +634,7 @@ els.slKi.addEventListener('input', syncPIDSliders);
 els.slKd.addEventListener('input', syncPIDSliders);
 els.slAkp.addEventListener('input', syncPIDSliders);
 els.btnPidReset.addEventListener('click', () => {
-  quadCtrl.resetDefaultPID();
-  fwCtrl.resetDefaultPID();
+  flights.forEach(({ controller }) => controller.resetDefaultPID());
   els.slKp.value = 0.18;
   els.slKi.value = 0.06;
   els.slKd.value = 0.0045;
@@ -576,11 +642,7 @@ els.btnPidReset.addEventListener('click', () => {
   syncPIDSliders();
 });
 
-els.btnRec.addEventListener('click', () => {
-  const rec = scope.toggleRecording(activeAircraft.simTime);
-  els.btnRec.textContent = rec ? t('btnRecStop') : t('btnRecStart');
-  els.btnRec.classList.toggle('btn-rec-active', rec);
-});
+els.btnRec.addEventListener('click', toggleRecording);
 els.btnCsv.addEventListener('click', () => {
   if (!scope.exportCSV()) {
     els.lblRecStatus.textContent = t('recNeedFirst');
@@ -630,15 +692,17 @@ els.btnLabCsv.addEventListener('click', () => labChart.exportSweepCSV(engineLab)
 els.btnLabApply.addEventListener('click', () => {
   const exported = engineLab.exportFlightParameters();
   if (exported.type === 'QUADCOPTER') {
-    DRONE_SPECS.kT = exported.kT;
-    DRONE_SPECS.kQ = exported.kQ;
-    DRONE_SPECS.maxOmegaNom = exported.maxOmegaNom;
-    DRONE_SPECS.propRadius = exported.propRadius;
-    DRONE_SPECS.motorWindingR = exported.motorWindingR;
+    const quadSpec = aircraftById('QUADCOPTER').spec;
+    quadSpec.kT = exported.kT;
+    quadSpec.kQ = exported.kQ;
+    quadSpec.maxOmegaNom = exported.maxOmegaNom;
+    quadSpec.propRadius = exported.propRadius;
+    quadSpec.motorWindingR = exported.motorWindingR;
     showToast(t('toastQuadApplied', { summary: exported.summary }), 4.0);
   } else {
-    FIXED_WING_SPECS.maxStaticThrustN = exported.maxStaticThrustN;
-    FIXED_WING_SPECS.maxPropRPM = exported.maxPropRPM;
+    const maleSpec = aircraftById('FIXED_WING').spec;
+    maleSpec.maxStaticThrustN = exported.maxStaticThrustN;
+    maleSpec.maxPropRPM = exported.maxPropRPM;
     showToast(t('toastFwApplied', { summary: exported.summary }), 4.0);
   }
 });
@@ -703,18 +767,8 @@ const inputMgr = new InputManager({
   onMode: (m) => activeType !== 'LAB' && setModeUI(m),
   onCycleCamera: cycleCamera,
   onReset: resetAircraft,
-  onTakeoff: () => {
-    if (activeType === 'LAB') return;
-    const baseH = activeType === 'FIXED_WING' ? FIXED_WING_SPECS.gearHeight : DRONE_SPECS.skidHeight;
-    if (activeAircraft.crashed) resetAircraft();
-    activeController.triggerTakeoff(Math.max(0, activeAircraft.position.y - baseH));
-    setModeUI('HOVER');
-  },
-  onLand: () => {
-    if (activeType === 'LAB') return;
-    activeController.triggerLand();
-    setModeUI('HOVER');
-  },
+  onTakeoff: () => activeType !== 'LAB' && takeoff(),
+  onLand: () => activeType !== 'LAB' && land(),
   onToggleVectors: () => {
     if (activeType === 'LAB') return;
     els.chkVectors.checked = !els.chkVectors.checked;
@@ -766,10 +820,10 @@ function adaptResolution(rawDt) {
   }
 }
 
-// Initialize saved/default language and start in MALE Fixed-Wing UAV cruise mode
+// Initialize saved/default language and start with the MALE UAV in cruise
 applyStaticTranslations();
 els.langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === getLang()));
-switchAircraft('FIXED_WING');
+switchAircraft(activeType);
 setCamUI('CHASE');
 
 // Fixed-timestep 240Hz physics + 20Hz HUD update loop
@@ -841,11 +895,14 @@ function updateLabHUD() {
 }
 
 function updateFlightHUD() {
-  const isFW = activeType === 'FIXED_WING';
+  const wing = hasWing();
+  const { spec } = craft;
   const a = activeAircraft;
   const c = activeController;
-  const baseH = isFW ? FIXED_WING_SPECS.gearHeight : DRONE_SPECS.skidHeight;
-  const alt = Math.max(0, a.position.y - baseH);
+  // While the rotors carry a quadplane, angle of attack and stall mean nothing
+  const wingborne = wing && (craft.family === 'FIXED' || c.phase === 'CRUISE');
+  const energy = wing ? a.fuelLevel : a.batterySoc;
+  const alt = Math.max(0, a.position.y - a.groundClearance);
   const vs = a.velocity.y;
   const angles = a.getEulerAngles();
   const radToDeg = 180 / Math.PI;
@@ -871,33 +928,36 @@ function updateFlightHUD() {
   els.valGates.textContent = `${scene3d.gatesPassed} / ${scene3d.gates.length}`;
 
   els.miniAlt.textContent = `${alt.toFixed(1)}m`;
-  els.miniSpd.textContent = (isFW ? a.airspeed : a.velocity.length()).toFixed(1);
+  els.miniSpd.textContent = (wing ? a.airspeed : a.velocity.length()).toFixed(1);
   els.miniVs.textContent = els.valVs.textContent;
-  els.miniEnergyLbl.textContent = isFW ? 'FUEL' : 'BAT';
-  els.miniEnergy.textContent = `${((isFW ? a.fuelLevel : a.batterySoc) * 100).toFixed(0)}%`;
+  els.miniEnergyLbl.textContent = isElectric() ? 'BAT' : 'FUEL';
+  els.miniEnergy.textContent = `${(energy * 100).toFixed(0)}%`;
   els.miniGates.textContent = `${scene3d.gatesPassed}/${scene3d.gates.length}`;
 
-  let rpms = [0, 0, 0, 0];
-  let totalThrust = 0;
-  let voltPlot = 16;
-  let currPlot = 0;
+  const rotorThrust = hasRotors() ? a.motorThrust.reduce((sum, n) => sum + n, 0) : 0;
+  const healthSum = hasRotors() ? a.motorHealth.reduce((sum, h) => sum + h, 0) : 0;
+  const weight = a.totalMass * spec.gravity;
+  const rhoRatio = a.airDensity / 1.225;
+  const rpm = hasRotors() ? a.motorOmega.map((w) => (w * 60) / (2 * Math.PI)) : [];
+  const rpmNames = rpm.map((_, i) => `m${i + 1}`);
 
-  if (isFW) {
+  if (wing) {
     els.valSpd.textContent = a.airspeed.toFixed(1);
-    els.valThrust.textContent = a.liftN.toFixed(0);
-    totalThrust = a.thrustN;
+    els.valThrust.textContent = (a.liftN + rotorThrust).toFixed(0);
 
     els.valGe.textContent = `${a.aoaDeg.toFixed(1)}°`;
-    els.valGe.className =
-      Math.abs(a.aoaDeg) > 14 ? 'accent-danger' : Math.abs(a.aoaDeg) > 10 ? 'accent-warn' : 'accent-green';
+    els.valGe.className = !wingborne
+      ? ''
+      : Math.abs(a.aoaDeg) > 14 ? 'accent-danger' : Math.abs(a.aoaDeg) > 10 ? 'accent-warn' : 'accent-green';
     els.valEtl.textContent = `${a.liftToDrag.toFixed(1)}:1`;
-    els.valVrs.textContent = a.isStalling ? t('stallWarn') : t('stallSafe');
-    els.valVrs.className = a.isStalling ? 'accent-danger' : 'accent-green';
+    const stalled = wingborne && a.isStalling;
+    els.valVrs.textContent = stalled ? t('stallWarn') : craft.family === 'VTOL' ? t(`phase${c.phase}`) : t('stallSafe');
+    els.valVrs.className = stalled ? 'accent-danger' : 'accent-green';
     els.valDrag.textContent = `${a.dragN.toFixed(1)} N`;
 
-    const twr =
-      (FIXED_WING_SPECS.maxStaticThrustN * a.engineHealth * (a.airDensity / 1.225)) /
-      (a.totalMass * FIXED_WING_SPECS.gravity);
+    // Quadplane: what decides about takeoff is the lift rotors, not the pusher
+    const maxThrust = hasRotors() ? spec.rotorMaxThrustN * healthSum : spec.maxStaticThrustN * a.engineHealth;
+    const twr = (maxThrust * rhoRatio) / weight;
     els.valMassTwr.textContent = `${a.totalMass.toFixed(1)} kg • ${twr.toFixed(2)}:1`;
 
     const fuelPct = a.fuelLevel * 100;
@@ -905,26 +965,23 @@ function updateFlightHUD() {
     els.batBar.style.background =
       fuelPct < 15 ? '#ef4444' : fuelPct < 35 ? '#f59e0b' : 'linear-gradient(90deg, #22c55e, #38bdf8)';
     els.valVolt.textContent = `${a.thrustN.toFixed(0)} N`;
-    els.valSoc.textContent = `${fuelPct.toFixed(0)}% (${a.fuelUsedKg.toFixed(2)} kg)`;
-    els.valPower.textContent = `${a.fuelFlowKgh.toFixed(1)} kg/h • ${a.engineTempC.toFixed(0)}°C`;
+    els.valSoc.textContent = `${fuelPct.toFixed(0)}% (${isElectric() ? `${a.energyUsedWh.toFixed(1)} Wh` : `${a.fuelUsedKg.toFixed(2)} kg`})`;
+    els.valPower.textContent = `${isElectric() ? `${a.powerW.toFixed(0)} W` : `${a.fuelFlowKgh.toFixed(1)} kg/h`} • ${a.engineTempC.toFixed(0)}°C`;
 
     els.fwRpm.textContent = `${Math.round(a.propRPM)} RPM`;
-    els.fwRpmBar.style.width = `${Math.min(100, (a.propRPM / FIXED_WING_SPECS.maxPropRPM) * 100).toFixed(1)}%`;
+    els.fwRpmBar.style.width = `${Math.min(100, (a.propRPM / spec.maxPropRPM) * 100).toFixed(1)}%`;
     els.fwThrustN.textContent = `${a.thrustN.toFixed(0)} N`;
-    els.fwEgt.textContent = `EGT ${a.engineTempC.toFixed(0)}°C`;
+    els.fwEgt.textContent = `${isElectric() ? '' : 'EGT '}${a.engineTempC.toFixed(0)}°C`;
     els.fwAil.textContent = `${(a.aileron * 100).toFixed(0)}%`;
     els.fwEle.textContent = `${(a.elevator * 100).toFixed(0)}%`;
     els.fwRud.textContent = `${(a.rudder * 100).toFixed(0)}%`;
     els.fwGear.textContent = a.gearDeployed > 0.5 ? t('gearDown') : t('gearUp');
 
-    const scaledRpm = (a.propRPM / FIXED_WING_SPECS.maxPropRPM) * 10000;
-    rpms = [scaledRpm, scaledRpm, scaledRpm, scaledRpm];
-    voltPlot = 12 + a.throttleActual * 5;
-    currPlot = a.airspeed;
+    rpm.push(a.propRPM);
+    rpmNames.push('prop');
   } else {
     els.valSpd.textContent = a.velocity.length().toFixed(1);
-    totalThrust = a.motorThrust[0] + a.motorThrust[1] + a.motorThrust[2] + a.motorThrust[3];
-    els.valThrust.textContent = totalThrust.toFixed(1);
+    els.valThrust.textContent = rotorThrust.toFixed(1);
 
     const gePct = (a.groundEffectFactor - 1.0) * 100;
     const etlPct = (a.etlFactor - 1.0) * 100;
@@ -937,12 +994,10 @@ function updateFlightHUD() {
     els.valVrs.className = vrsPct > 35 ? 'accent-danger' : vrsPct > 10 ? 'accent-warn' : '';
     els.valDrag.textContent = `${a.lastDragForce.length().toFixed(2)} N`;
 
-    const rhoRatio = a.airDensity / 1.225;
-    const vScale = Math.max(0.55, a.batteryVoltage / DRONE_SPECS.batteryNominalV);
-    const wMax = DRONE_SPECS.maxOmegaNom * vScale;
-    const healthSum = a.motorHealth[0] + a.motorHealth[1] + a.motorHealth[2] + a.motorHealth[3];
-    const maxAvailThrust = DRONE_SPECS.kT * rhoRatio * wMax * wMax * healthSum;
-    const twr = maxAvailThrust / (a.totalMass * DRONE_SPECS.gravity);
+    const vScale = Math.max(0.55, a.batteryVoltage / spec.batteryNominalV);
+    const wMax = spec.maxOmegaNom * vScale;
+    const maxAvailThrust = spec.kT * rhoRatio * wMax * wMax * healthSum;
+    const twr = maxAvailThrust / weight;
     els.valMassTwr.textContent = `${a.totalMass.toFixed(2)} kg • ${twr.toFixed(2)}:1`;
 
     const socPct = a.batterySoc * 100;
@@ -952,20 +1007,17 @@ function updateFlightHUD() {
     els.valVolt.textContent = `${a.batteryVoltage.toFixed(2)} V`;
     els.valSoc.textContent = `${socPct.toFixed(0)}% (${a.mahUsed.toFixed(0)} mAh)`;
     els.valPower.textContent = `${a.batteryCurrent.toFixed(1)} A • ${a.batteryPowerW.toFixed(0)} W`;
+  }
 
-    els.motorItems.forEach((item) => {
-      const idx = parseInt(item.dataset.m, 10);
-      const rpm = (a.motorOmega[idx] * 60) / (2 * Math.PI);
-      rpms[idx] = rpm;
-      const pct = Math.min(100, (a.motorOmega[idx] / DRONE_SPECS.maxOmegaNom) * 100);
-      item.querySelector('.m-rpm').textContent = `${Math.round(rpm)} RPM`;
-      item.querySelector('.m-bar').style.width = `${pct.toFixed(1)}%`;
-      item.querySelector('.m-n').textContent = `${a.motorThrust[idx].toFixed(2)} N`;
-      item.querySelector('.m-t').textContent = `${a.motorTempC[idx].toFixed(0)}°C`;
+  if (hasRotors()) {
+    const maxOmega = spec.rotorMaxOmega ?? spec.maxOmegaNom;
+    els.motorsList.querySelectorAll('.motor-item').forEach((item) => {
+      const i = item.dataset.m;
+      item.querySelector('.m-rpm').textContent = `${Math.round(rpm[i])} RPM`;
+      item.querySelector('.m-bar').style.width = `${Math.min(100, (a.motorOmega[i] / maxOmega) * 100).toFixed(1)}%`;
+      item.querySelector('.m-n').textContent = `${a.motorThrust[i].toFixed(a.motorThrust[i] < 20 ? 2 : 1)} N`;
+      item.querySelector('.m-t').textContent = `${a.motorTempC[i].toFixed(0)}°C`;
     });
-
-    voltPlot = a.batteryVoltage;
-    currPlot = a.batteryCurrent;
   }
 
   scope.pushSample({
@@ -981,16 +1033,20 @@ function updateFlightHUD() {
     rollActual: rollDeg,
     rollTarget: c.targetRollDeg,
     yawDeg,
-    rpm: rpms,
-    totalThrust,
-    voltage: voltPlot,
-    current: currPlot,
-    powerW: isFW ? a.thrustN * a.airspeed : a.batteryPowerW,
+    rpm,
+    rpmNames,
+    totalThrust: rotorThrust + (wing ? a.thrustN : 0),
+    // Winged types have no modelled bus voltage: the chart shows throttle and airspeed instead
+    voltage: wing ? null : a.batteryVoltage,
+    current: wing ? null : a.batteryCurrent,
+    throttle: wing ? a.throttleActual * 100 : null,
+    airspeed: wing ? a.airspeed : null,
+    powerW: !wing ? a.batteryPowerW : isElectric() ? a.powerW : a.thrustN * a.airspeed,
     windSpd: windSpdLive,
-    vrs: isFW ? (a.isStalling ? 1 : 0) : a.vrsIntensity,
+    vrs: wing ? (wingborne && a.isStalling ? 1 : 0) : a.vrsIntensity,
     ge: a.groundEffectFactor,
   });
-  scope.render();
+  scope.render(spec);
 
   if (scope.recording) {
     const dur = Math.max(0, a.simTime - scope.recStartTime);
@@ -1005,13 +1061,13 @@ function updateFlightHUD() {
     els.alertText.textContent = toastMsg;
   } else if (a.crashed) {
     els.alertText.textContent = t('alertCrash');
-  } else if (isFW && a.isStalling) {
+  } else if (wingborne && a.isStalling) {
     els.alertText.textContent = t('alertStall', { aoa: a.aoaDeg.toFixed(1) });
-  } else if (!isFW && a.vrsIntensity > 0.35) {
+  } else if (!wing && a.vrsIntensity > 0.35) {
     els.alertBanner.classList.add('warn');
     els.alertText.textContent = t('alertVrs', { pct: (a.vrsIntensity * 100).toFixed(0) });
-  } else if ((isFW && a.fuelLevel < 0.1) || (!isFW && a.batterySoc < 0.12)) {
-    els.alertText.textContent = isFW ? t('alertLowFuel') : t('alertLowBat');
+  } else if (energy < (isElectric() ? 0.12 : 0.1)) {
+    els.alertText.textContent = isElectric() ? t('alertLowBat') : t('alertLowFuel');
   } else if (a.gustPulseTimer > 0) {
     els.alertBanner.classList.add('warn');
     els.alertText.textContent = t('alertGust', { spd: windSpdLive.toFixed(1) });
@@ -1057,12 +1113,14 @@ function animate(now) {
     );
   } else {
     scene3d.update(activeAircraft, activeController, frameDt);
-    if (activeType === 'FIXED_WING') {
-      const wProp = (fwPlane.propRPM * 2 * Math.PI) / 60;
-      const wMax = (FIXED_WING_SPECS.maxPropRPM * 2 * Math.PI) / 60;
-      audio.update([wProp, wProp, wProp, wProp], wMax, true);
+    const { spec, tone } = craft;
+    const a = activeAircraft;
+    if (craft.family === 'MULTI') {
+      audio.update(a.motorOmega, spec.maxOmegaNom, false, tone);
     } else {
-      audio.update(quadDrone.motorOmega, DRONE_SPECS.maxOmegaNom, false);
+      const prop = a.propRPM / spec.maxPropRPM;
+      const lift = a.motorOmega?.map((w) => w / spec.rotorMaxOmega);
+      audio.update(lift ? [lift[0], lift[1], prop, prop] : [prop, prop, prop, prop], 1, !isElectric(), tone);
     }
   }
 

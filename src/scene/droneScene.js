@@ -1,20 +1,19 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { DRONE_SPECS } from '../physics/dronePhysics.js';
-import { FIXED_WING_SPECS } from '../physics/fixedWingPhysics.js';
-import { createFixedWingModel } from './fixedWingModel.js';
-import { createQuadModel } from './quadModel.js';
 import { buildAirfield } from './airfield.js';
 import { dotTexture } from './shapes.js';
 import { fitCamera, renderQuality } from './viewport.js';
 
 const FOG_COLOR = 0xbfd6ea;
 
+const NO_FORCE = new THREE.Vector3();
+
 export class DroneScene {
   constructor(container, { touch = false } = {}) {
     this.quality = renderQuality(touch);
     this.container = container;
-    this.aircraftType = 'QUADCOPTER'; // 'QUADCOPTER' | 'FIXED_WING'
+    this.models = new Map(); // aircraft id -> model, built the first time a type is flown
+    this.craft = null; // entry from the AIRCRAFT catalogue
     this.cameraMode = 'CHASE'; // 'CHASE' | 'FPV' | 'ORBIT' | 'GROUND'
     this.showVectors = true;
     this.showTrail = true;
@@ -23,6 +22,7 @@ export class DroneScene {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.quality.pixelRatio);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.localClippingEnabled = true; // liquid level in the spray tank
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -48,7 +48,7 @@ export class DroneScene {
     this.orbitControls.enableDamping = true;
     this.orbitControls.dampingFactor = 0.07;
     this.orbitControls.maxPolarAngle = Math.PI * 0.49;
-    this.orbitControls.minDistance = 0.45;
+    this.orbitControls.minDistance = 0.25;
     this.orbitControls.maxDistance = 60;
     this.orbitControls.enabled = false;
 
@@ -70,14 +70,6 @@ export class DroneScene {
     // Wind particles & Rotor Downwash dust
     this._buildWindParticles();
     this._buildDownwashParticles();
-
-    // Quadcopter 3D model + per-motor thrust arrows
-    this._buildDroneModel();
-
-    // MQ-9-Class Fixed-Wing MALE UAV 3D Model
-    this.fixedWing = createFixedWingModel();
-    this.fixedWing.root.visible = false;
-    this.scene.add(this.fixedWing.root);
 
     // Fixed-Wing World-Frame Lift & Thrust Vector Arrows
     this.liftArrow = new THREE.ArrowHelper(
@@ -316,11 +308,11 @@ export class DroneScene {
     this.scene.add(this.waypointMesh);
   }
 
-  _buildDroneModel() {
-    this.quad = createQuadModel();
-    this.droneGroup = this.quad.root;
-    this.scene.add(this.droneGroup);
-    this.thrustArrows = this.quad.rotors.map(({ motor }) => {
+  _buildModel(craft) {
+    const model = craft.createModel();
+    this.scene.add(model.root);
+    if (model.fixture) this.scene.add(model.fixture);
+    model.thrustArrows = (model.rotors ?? []).map(({ motor }) => {
       const arrow = new THREE.ArrowHelper(
         new THREE.Vector3(0, 1, 0),
         new THREE.Vector3(0, 0.04, 0),
@@ -332,47 +324,40 @@ export class DroneScene {
       motor.add(arrow);
       return arrow;
     });
+    return model;
   }
 
-  setAircraftType(type) {
-    this.aircraftType = type;
-    const isFW = type === 'FIXED_WING';
-    this.droneGroup.visible = !isFW;
-    this.fixedWing.root.visible = isFW;
-    this.liftArrow.visible = isFW && this.showVectors;
-    this.fwThrustArrow.visible = isFW && this.showVectors;
+  /** @param craft entry from the AIRCRAFT catalogue */
+  setAircraft(craft) {
+    if (!this.models.has(craft.id)) this.models.set(craft.id, this._buildModel(craft));
+    this.craft = craft;
+    this.view = craft.view;
+    this.model = this.models.get(craft.id);
+    this.models.forEach((m) => {
+      m.root.visible = m === this.model;
+      if (m.fixture) m.fixture.visible = m === this.model;
+    });
+    this.weightN = craft.spec.baseMass * craft.spec.gravity;
+    this.setShowVectors(this.showVectors);
     this.clearTrail();
-    if (this.cameraMode === 'ORBIT') {
-      const targetPos = isFW ? this.fixedWing.root.position : this.droneGroup.position;
-      this.orbitControls.target.copy(targetPos);
-      this.camera.position
-        .copy(targetPos)
-        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(0.85, 0.55, 0.95));
-      this.orbitControls.update();
-    }
+    this.snapCamera = true;
+    this.camera.near = this.view.near;
+    this.camera.updateProjectionMatrix();
   }
 
   setCameraMode(mode) {
     this.cameraMode = mode;
     this.orbitControls.enabled = mode === 'ORBIT';
-    if (mode === 'ORBIT') {
-      const isFW = this.aircraftType === 'FIXED_WING';
-      const targetPos = isFW ? this.fixedWing.root.position : this.droneGroup.position;
-      this.orbitControls.target.copy(targetPos);
-      this.camera.position
-        .copy(targetPos)
-        .add(isFW ? new THREE.Vector3(6.5, 3.2, 7.0) : new THREE.Vector3(0.85, 0.55, 0.95));
-      this.orbitControls.update();
-    }
+    this.snapCamera = true;
   }
 
   setShowVectors(show) {
     this.showVectors = show;
     this.dragArrow.visible = show;
     this.windArrow.visible = show;
-    this.thrustArrows.forEach((a) => (a.visible = show));
-    this.liftArrow.visible = show && this.aircraftType === 'FIXED_WING';
-    this.fwThrustArrow.visible = show && this.aircraftType === 'FIXED_WING';
+    this.model?.thrustArrows.forEach((a) => (a.visible = false)); // update() turns the live ones on
+    this.liftArrow.visible = false;
+    this.fwThrustArrow.visible = false;
   }
 
   setShowTrail(show) {
@@ -381,101 +366,49 @@ export class DroneScene {
   }
 
   update(aircraft, controller, dt) {
-    const isFW = this.aircraftType === 'FIXED_WING';
-    let totalThrust = 0;
+    const { size } = this.view;
+    const hasWing = this.craft.family !== 'MULTI';
+    this.model.root.position.copy(aircraft.position);
+    this.model.root.quaternion.copy(aircraft.quaternion);
+    this.model.updateVisuals(aircraft, dt);
 
-    if (isFW) {
-      // --- FIXED-WING MALE UAV VISUALS ---
-      this.fixedWing.root.position.copy(aircraft.position);
-      this.fixedWing.root.quaternion.copy(aircraft.quaternion);
-      this.fixedWing.updateVisuals(aircraft, dt);
-      totalThrust = aircraft.thrustN;
-
-      // Fixed-Wing Aerodynamic Force Vectors (Lift, Thrust, Drag, Wind)
-      if (this.showVectors) {
-        const liftMag = aircraft.lastLiftVec.length();
-        this.liftArrow.visible = liftMag > 10;
-        if (this.liftArrow.visible) {
-          this.liftArrow.position.copy(aircraft.position);
-          this.liftArrow.setDirection(aircraft.lastLiftVec.clone().normalize());
-          const lLen = Math.min(5.0, liftMag * 0.006);
-          this.liftArrow.setLength(Math.max(0.4, lLen), 0.35, 0.16);
-        }
-
-        const tMag = aircraft.lastThrustVec.length();
-        this.fwThrustArrow.visible = tMag > 5;
-        if (this.fwThrustArrow.visible) {
-          this.fwThrustArrow.position.copy(aircraft.position);
-          this.fwThrustArrow.setDirection(aircraft.lastThrustVec.clone().normalize());
-          const tLen = Math.min(4.2, tMag * 0.015);
-          this.fwThrustArrow.setLength(Math.max(0.4, tLen), 0.35, 0.16);
-        }
-
-        const dragMag = aircraft.lastDragVec.length();
-        this.dragArrow.visible = dragMag > 5;
-        if (this.dragArrow.visible) {
-          this.dragArrow.position.copy(aircraft.position);
-          this.dragArrow.setDirection(aircraft.lastDragVec.clone().normalize());
-          const dLen = Math.min(4.0, dragMag * 0.025);
-          this.dragArrow.setLength(Math.max(0.35, dLen), 0.3, 0.14);
-        }
-
-        const windMag = aircraft.currentWindVec.length();
-        this.windArrow.visible = windMag > 0.2;
-        if (this.windArrow.visible) {
-          this.windArrow.position.copy(aircraft.position).add(new THREE.Vector3(0, 1.3, 0));
-          this.windArrow.setDirection(aircraft.currentWindVec.clone().normalize());
-          const wLen = Math.min(3.5, windMag * 0.25);
-          this.windArrow.setLength(wLen, 0.25, 0.12);
-        }
-      } else {
-        this.liftArrow.visible = false;
-        this.fwThrustArrow.visible = false;
-        this.dragArrow.visible = false;
-        this.windArrow.visible = false;
-      }
+    // --- FORCE VECTORS: lengths are relative to the aircraft's weight, so every type reads alike ---
+    const show = this.showVectors;
+    const point = (arrow, vec, lift, length, minForce, head) => {
+      const mag = vec.length();
+      arrow.visible = show && mag > minForce;
+      if (!arrow.visible) return;
+      arrow.position.copy(aircraft.position);
+      arrow.position.y += lift;
+      arrow.setDirection(vec.clone().divideScalar(mag));
+      const len = length(mag);
+      arrow.setLength(len, Math.min(head[0], len * 0.35), head[1]);
+    };
+    const W = this.weightN;
+    if (hasWing) {
+      const k = (gain, max, min) => (mag) => Math.max(min, Math.min(max, (mag / W) * gain)) * size;
+      const head = (a, b) => [a * size, b * size];
+      point(this.liftArrow, aircraft.lastLiftVec, 0, k(2.82, 5, 0.4), W * 0.02, head(0.35, 0.16));
+      // Points along the view axis of the onboard camera and would block it
+      point(this.fwThrustArrow, this.cameraMode === 'FPV' ? NO_FORCE : aircraft.lastThrustVec, 0, k(7.06, 4.2, 0.4), W * 0.01, head(0.35, 0.16));
+      point(this.dragArrow, aircraft.lastDragVec, 0, k(11.8, 4, 0.35), W * 0.01, head(0.3, 0.14));
+      point(this.windArrow, aircraft.currentWindVec, 1.3 * size, (v) => Math.min(3.5, v * 0.25) * size, 0.2, head(0.25, 0.12));
     } else {
-      // --- QUADCOPTER VISUALS ---
-      this.liftArrow.visible = false;
-      this.fwThrustArrow.visible = false;
-
-      this.droneGroup.position.copy(aircraft.position);
-      this.droneGroup.quaternion.copy(aircraft.quaternion);
-
-      this.quad.updateVisuals(aircraft, dt);
-
-      for (let i = 0; i < 4; i++) {
-        const t = aircraft.motorThrust[i];
-        totalThrust += t;
-        const arrow = this.thrustArrows[i];
-        arrow.visible = this.showVectors && t > 0.15;
-        if (arrow.visible) {
-          const len = Math.max(0.15, t * 0.11);
-          arrow.setLength(len, Math.min(0.14, len * 0.35), 0.06);
-          arrow.setColor(aircraft.motorHealth[i] < 0.8 ? 0xef4444 : 0x10b981);
-        }
-      }
-
-      if (this.showVectors) {
-        const dragMag = aircraft.lastDragForce.length();
-        this.dragArrow.visible = dragMag > 0.15;
-        if (this.dragArrow.visible) {
-          this.dragArrow.position.copy(aircraft.position);
-          this.dragArrow.setDirection(aircraft.lastDragForce.clone().normalize());
-          const dLen = Math.min(2.2, dragMag * 0.25);
-          this.dragArrow.setLength(dLen, Math.min(0.18, dLen * 0.35), 0.08);
-        }
-
-        const windMag = aircraft.currentWindVec.length();
-        this.windArrow.visible = windMag > 0.2;
-        if (this.windArrow.visible) {
-          this.windArrow.position.copy(aircraft.position).add(new THREE.Vector3(0, 0.38, 0));
-          this.windArrow.setDirection(aircraft.currentWindVec.clone().normalize());
-          const wLen = Math.min(2.4, windMag * 0.18);
-          this.windArrow.setLength(wLen, Math.min(0.18, wLen * 0.35), 0.08);
-        }
-      }
+      point(this.dragArrow, aircraft.lastDragForce, 0, (n) => Math.min(2.2, (n / W) * 3.55) * size, W * 0.01, [0.18 * size, 0.08 * size]);
+      point(this.windArrow, aircraft.currentWindVec, 0.38 * size, (v) => Math.min(2.4, v * 0.18) * size, 0.2, [0.18 * size, 0.08 * size]);
     }
+
+    let rotorThrust = 0;
+    this.model.thrustArrows.forEach((arrow, i) => {
+      const share = (aircraft.motorThrust[i] * aircraft.rotorCount) / W;
+      rotorThrust += aircraft.motorThrust[i];
+      arrow.visible = show && share > 0.04;
+      if (!arrow.visible) return;
+      const rotorSize = hasWing ? 1.5 : size;
+      const len = Math.max(0.15, share * 0.39) * rotorSize;
+      arrow.setLength(len, Math.min(0.14 * rotorSize, len * 0.35), 0.06 * rotorSize);
+      arrow.setColor(aircraft.motorHealth[i] < 0.8 ? 0xef4444 : 0x10b981);
+    });
 
     // 4. Physical Windsock & Rotating Radar Dish
     if (this.radarDish) {
@@ -491,10 +424,10 @@ export class DroneScene {
     }
 
     // 5. Altitude drop-line & ground ring
-    const baseH = isFW ? FIXED_WING_SPECS.gearHeight : DRONE_SPECS.skidHeight;
+    const baseH = aircraft.groundClearance;
     const alt = Math.max(0, aircraft.position.y - baseH);
     this.groundTargetRing.position.set(aircraft.position.x, 0.025, aircraft.position.z);
-    const ringScale = (isFW ? 2.5 : 1) + Math.min(2.5, alt * 0.05);
+    const ringScale = (hasWing ? 2.5 : 1) * size + Math.min(2.5, alt * 0.05);
     this.groundTargetRing.scale.set(ringScale, ringScale, ringScale);
 
     const dropPos = this.altDropLine.geometry.attributes.position;
@@ -504,8 +437,9 @@ export class DroneScene {
     this.altDropLine.computeLineDistances();
     this.altDropLine.visible = alt > 0.5 && this.cameraMode !== 'FPV';
 
-    // 6. Rotor Downwash Ground Dust Ring (Quadcopter low hover)
-    const washStrength = isFW ? 0 : Math.max(0, 1 - alt / 2.8) * Math.min(1, totalThrust / 14.0);
+    // 6. Rotor downwash dust ring at low hover
+    const wash = hasWing ? 1.7 : size;
+    const washStrength = Math.max(0, 1 - alt / (2.8 * wash)) * Math.min(1, rotorThrust / W);
     this.downwashParticles.material.opacity = washStrength * 0.55;
     if (washStrength > 0.03) {
       const dwArr = this.downwashParticles.geometry.attributes.position.array;
@@ -514,9 +448,9 @@ export class DroneScene {
         d.rad += d.speed * (0.6 + washStrength * 1.4) * dt;
         d.ang += 1.2 * dt;
         if (d.rad > 2.4) d.rad = 0.18 + Math.random() * 0.25;
-        dwArr[i * 3] = aircraft.position.x + Math.cos(d.ang) * d.rad;
+        dwArr[i * 3] = aircraft.position.x + Math.cos(d.ang) * d.rad * wash;
         dwArr[i * 3 + 1] = 0.04 + (d.rad / 2.4) * 0.18;
-        dwArr[i * 3 + 2] = aircraft.position.z + Math.sin(d.ang) * d.rad;
+        dwArr[i * 3 + 2] = aircraft.position.z + Math.sin(d.ang) * d.rad * wash;
       }
       this.downwashParticles.geometry.attributes.position.needsUpdate = true;
     }
@@ -573,7 +507,7 @@ export class DroneScene {
     for (let i = 0; i < this.gates.length; i++) {
       const g = this.gates[i];
       if (g.cooldown > 0) g.cooldown -= dt;
-      if (aircraft.position.distanceTo(g.position) < (isFW ? g.radius + 1.5 : g.radius) && g.cooldown <= 0) {
+      if (aircraft.position.distanceTo(g.position) < g.radius + (hasWing ? 1.5 * size : 0) && g.cooldown <= 0) {
         g.cooldown = 3.0;
         if (!g.passed) {
           g.passed = true;
@@ -601,50 +535,38 @@ export class DroneScene {
       Math.round(aircraft.position.z / 4) * 4
     );
     this.sun.position.copy(this.sun.target.position).add(this.sunOffset);
-
-    // A larger near plane for the bigger aircraft buys depth precision on the runway markings
-    const near = this.aircraftType === 'FIXED_WING' ? 0.12 : 0.04;
-    if (this.camera.near !== near) {
-      this.camera.near = near;
-      this.camera.updateProjectionMatrix();
-    }
   }
 
   _updateCamera(aircraft, dt) {
-    const isFW = this.aircraftType === 'FIXED_WING';
+    const { view } = this;
+    const snap = this.snapCamera;
+    this.snapCamera = false;
     if (this.cameraMode === 'FPV') {
-      // Quadcopter nose camera OR MALE UAV under-chin EO/IR Gimbal Turret view!
-      const localOff = isFW ? new THREE.Vector3(0, -0.24, -1.75) : new THREE.Vector3(0, 0.014, -0.14);
-      const camOffset = localOff.applyQuaternion(aircraft.quaternion);
+      const camOffset = new THREE.Vector3(...view.fpv).applyQuaternion(aircraft.quaternion);
       this.camera.position.copy(aircraft.position).add(camOffset);
-      const tiltRad = isFW ? (-4 * Math.PI) / 180 : (10 * Math.PI) / 180;
-      const fpvTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), tiltRad);
+      const fpvTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(view.fpvTilt));
       this.camera.quaternion.copy(aircraft.quaternion).multiply(fpvTilt);
     } else if (this.cameraMode === 'CHASE') {
       const euler = new THREE.Euler().setFromQuaternion(aircraft.quaternion, 'YXZ');
       const yawOnly = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), euler.y);
+      const inYawFrame = (offset) => new THREE.Vector3(...offset).applyQuaternion(yawOnly).add(aircraft.position);
 
-      const idealOffset = (isFW ? new THREE.Vector3(0, 2.5, 8.8) : new THREE.Vector3(0, 0.95, 2.2)).applyQuaternion(
-        yawOnly
-      );
-      const idealPos = aircraft.position.clone().add(idealOffset);
-      idealPos.y = Math.max(0.6, idealPos.y);
-
-      const smooth = 1 - Math.exp(-6.5 * dt);
-      this.chasePos.lerp(idealPos, smooth);
+      const idealPos = inYawFrame(view.chase);
+      idealPos.y = Math.max(Math.min(0.6, view.chase[1]), idealPos.y);
+      this.chasePos.lerp(idealPos, snap ? 1 : 1 - Math.exp(-6.5 * dt));
       this.camera.position.copy(this.chasePos);
 
-      const lookOffset = (isFW ? new THREE.Vector3(0, 0.2, -3.5) : new THREE.Vector3(0, 0.18, -1.2)).applyQuaternion(
-        yawOnly
-      );
-      const lookTarget = aircraft.position.clone().add(lookOffset);
-      this.chaseLookAt.lerp(lookTarget, 1 - Math.exp(-10 * dt));
+      this.chaseLookAt.lerp(inYawFrame(view.look), snap ? 1 : 1 - Math.exp(-10 * dt));
       this.camera.lookAt(this.chaseLookAt);
     } else if (this.cameraMode === 'GROUND') {
       this.camera.position.copy(this.groundCamPos);
-      this.chaseLookAt.lerp(aircraft.position, 1 - Math.exp(-12 * dt));
+      this.chaseLookAt.lerp(aircraft.position, snap ? 1 : 1 - Math.exp(-12 * dt));
       this.camera.lookAt(this.chaseLookAt);
     } else {
+      if (snap) {
+        this.orbitControls.target.copy(aircraft.position);
+        this.camera.position.copy(aircraft.position).add(new THREE.Vector3(...view.orbit));
+      }
       const delta = aircraft.position.clone().sub(this.orbitControls.target);
       this.orbitControls.target.copy(aircraft.position);
       this.camera.position.add(delta);

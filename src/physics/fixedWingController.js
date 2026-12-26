@@ -9,7 +9,7 @@ import { FIXED_WING_SPECS } from './fixedWingPhysics.js';
  *  - ACRO (MANUAL): Direct control surface actuation (Ailerons, V-Tail, Throttle)
  */
 
-class PID {
+export class PID {
   constructor(kp, ki, kd, iLimit = 0.5, outLimit = 1.0) {
     this.kp = kp;
     this.ki = ki;
@@ -36,26 +36,27 @@ class PID {
 }
 
 export class FixedWingController {
-  constructor() {
+  constructor(spec = FIXED_WING_SPECS) {
+    this.spec = spec;
     this.mode = 'HOVER'; // 'HOVER' (AUTO) | 'STABILIZE' (FBW-A) | 'ACRO' (MANUAL)
     this.targetAltitude = 30.0;
-    this.targetAirspeed = 28.0; // m/s cruise
+    this.targetAirspeed = spec.vCruise;
     this.manualThrottle = 0.45;
     this.autoTakeoff = false;
+    this.parked = false; // landed in AUTO: stay put
     this.autoLand = false;
     this.loiterActive = false;
-    this.loiterRadius = 90.0;
+    this.loiterRadius = spec.loiterRadius;
     this.loiterCenter = new THREE.Vector3(0, 30, -20);
 
     // PIDs
-    this.pitchPID = new PID(2.4, 0.35, 0.25, 0.35, 1.0);
-    this.rollPID = new PID(2.2, 0.2, 0.22, 0.3, 1.0);
+    this.pitchPID = new PID(0, 0, 0, 0.35, 1.0);
+    this.rollPID = new PID(0, 0, 0, 0.3, 1.0);
     this.yawDamperKp = 0.45;
     this.altToPitchKp = 0.045; // rad per meter altitude error
     this.speedPID = new PID(0.08, 0.025, 0.01, 0.4, 1.0);
 
-    // Live-tunable multiplier from PID sliders
-    this.gainScale = 1.0;
+    this.resetDefaultPID();
 
     // Telemetry setpoints for Oscilloscope
     this.targetPitchDeg = 0;
@@ -69,18 +70,18 @@ export class FixedWingController {
   setPIDGains({ rateKp, rateKi, rateKd, angleKp }) {
     if (rateKp !== undefined) {
       const s = rateKp / 0.18;
-      this.pitchPID.kp = 2.4 * s;
-      this.rollPID.kp = 2.2 * s;
+      this.pitchPID.kp = 2.4 * s * this.spec.gain.pitch;
+      this.rollPID.kp = 2.2 * s * this.spec.gain.roll;
     }
     if (rateKi !== undefined) {
       const s = rateKi / 0.06;
-      this.pitchPID.ki = 0.35 * s;
-      this.rollPID.ki = 0.2 * s;
+      this.pitchPID.ki = 0.35 * s * this.spec.gain.pitch;
+      this.rollPID.ki = 0.2 * s * this.spec.gain.roll;
     }
     if (rateKd !== undefined) {
       const s = rateKd / 0.0045;
-      this.pitchPID.kd = 0.25 * s;
-      this.rollPID.kd = 0.22 * s;
+      this.pitchPID.kd = 0.25 * s * this.spec.gain.pitch;
+      this.rollPID.kd = 0.22 * s * this.spec.gain.roll;
     }
     if (angleKp !== undefined) {
       this.altToPitchKp = 0.045 * (angleKp / 5.2);
@@ -88,13 +89,7 @@ export class FixedWingController {
   }
 
   resetDefaultPID() {
-    this.pitchPID.kp = 2.4;
-    this.pitchPID.ki = 0.35;
-    this.pitchPID.kd = 0.25;
-    this.rollPID.kp = 2.2;
-    this.rollPID.ki = 0.2;
-    this.rollPID.kd = 0.22;
-    this.altToPitchKp = 0.045;
+    this.setPIDGains({ rateKp: 0.18, rateKi: 0.06, rateKd: 0.0045, angleKp: 5.2 });
   }
 
   setMode(mode) {
@@ -112,13 +107,14 @@ export class FixedWingController {
   }
 
   triggerTakeoff(currentAlt) {
+    this.parked = false;
     this.mode = 'HOVER';
     this.stopTest();
     this.autoLand = false;
     this.autoTakeoff = true;
     this.loiterActive = true;
     this.targetAltitude = Math.max(currentAlt + 15, 32.0);
-    this.targetAirspeed = 29.0;
+    this.targetAirspeed = this.spec.vCruise + 1;
     this.manualThrottle = 0.65;
     this.resetIntegrators();
   }
@@ -129,6 +125,7 @@ export class FixedWingController {
     this.autoTakeoff = false;
     this.loiterActive = false;
     this.autoLand = true;
+    this.onFinal = false;
   }
 
   startTest(testName, plane) {
@@ -136,13 +133,14 @@ export class FixedWingController {
     this.autoLand = false;
     this.activeTest = testName;
     this.testTimer = 0;
+    this.parked = false;
 
     // If sitting on ground, launch airborne so test maneuver starts immediately
-    if (plane.isGrounded && plane.airspeed < 16) {
+    if (plane.isGrounded && plane.airspeed < this.spec.vMin - 2) {
       plane.reset(true);
     }
 
-    const curAlt = Math.max(20, plane.position.y - FIXED_WING_SPECS.gearHeight);
+    const curAlt = Math.max(20, plane.position.y - this.spec.gearHeight);
     this.testBaseAlt = curAlt;
 
     if (testName === 'STEP_ALT') {
@@ -159,6 +157,21 @@ export class FixedWingController {
     }
   }
 
+  /** Circles down over the field first when the airframe asks for it; false = on final approach. */
+  _descendInPattern(alt, dt) {
+    const { patternAlt } = this.spec;
+    if (!patternAlt || this.onFinal) return false;
+    if (alt < patternAlt) {
+      this.onFinal = true;
+      this.loiterActive = false;
+      return false;
+    }
+    this.loiterActive = true;
+    this.targetAirspeed = this.spec.vCruise - 1;
+    this.targetAltitude = Math.min(alt, Math.max(patternAlt - 3, this.targetAltitude - 2.2 * dt));
+    return true;
+  }
+
   stopTest() {
     this.activeTest = null;
     this.activeWaypoint = null;
@@ -169,8 +182,9 @@ export class FixedWingController {
    * @param {import('./fixedWingPhysics.js').FixedWingPhysics} plane
    * @param {object} input - { pitch: W(+1)/S(-1), roll: D(+1)/A(-1), yaw: E(+1)/Q(-1), throttle: Space(+1)/Shift(-1) }
    * @param {number} dt
+   * @param {string} mode control law to run; the VTOL maps its own modes onto these
    */
-  update(plane, input, dt) {
+  update(plane, input, dt, mode = this.mode) {
     if (!plane.armed || plane.crashed) {
       this.stopTest();
       this.resetIntegrators();
@@ -203,14 +217,18 @@ export class FixedWingController {
     let targetPitch = 0;
     let targetRoll = 0;
 
-    if (this.mode === 'HOVER') {
+    if (mode === 'HOVER' && this.parked) {
+      // Engine idle until the next takeoff command or a push on the throttle
+      throttle = 0;
+      if (input.throttle > 0.3) this.parked = false;
+    } else if (mode === 'HOVER') {
       // --- AUTO / CRUISE / LOITER MODE ---
       if (this.autoTakeoff && alt < 12.0) {
-        // Runway takeoff roll -> Rotate at 18.0 m/s -> Climb at +11.5 deg
+        // Runway takeoff roll -> rotate at vRotate -> climb at +11.5 deg
         throttle = 0.98;
         flaps = 0.4;
         targetRoll = 0;
-        if (airspeed < 18.0) {
+        if (airspeed < this.spec.vRotate) {
           targetPitch = (1.5 * Math.PI) / 180;
           // Actively track runway centerline (X = -15, heading North 0 rad)
           const xErr = plane.position.x - (-15.0);
@@ -225,24 +243,26 @@ export class FixedWingController {
         if (alt > 11.5) {
           this.autoTakeoff = false;
         }
-      } else if (this.autoLand) {
+      } else if (this.autoLand && !this._descendInPattern(alt, dt)) {
         // Auto-approach & landing flare
+        const { flare } = this.spec;
         flaps = 0.8;
-        this.targetAirspeed = 19.5;
+        this.targetAirspeed = this.spec.vLand;
         const speedAdj = this.speedPID.update(this.targetAirspeed - airspeed, dt);
-        throttle = alt < 2.2 ? 0.0 : Math.max(0.05, Math.min(0.6, 0.26 + speedAdj));
-        targetPitch = alt < 3.0 ? (5.5 * Math.PI) / 180 : (-4.5 * Math.PI) / 180;
+        throttle = alt < flare.cutAlt ? 0.0 : Math.max(0.05, Math.min(0.6, this.spec.cruiseThrottle + 0.02 + speedAdj));
+        targetPitch = alt < flare.alt ? (flare.pitchDeg * Math.PI) / 180 : (this.spec.landPitchDeg * Math.PI) / 180;
         targetRoll = 0;
-        if (plane.isGrounded && airspeed < 4.0) {
+        if (plane.isGrounded && (airspeed < 4.0 || plane.velocity.lengthSq() < 0.1)) {
           this.autoLand = false;
+          this.parked = true;
           throttle = 0;
         }
       } else {
         // Airborne Cruise / Loiter / Automated Test Maneuvers
         if (Math.abs(input.throttle) > 0.05) {
           this.targetAirspeed = Math.max(
-            18,
-            Math.min(44, this.targetAirspeed + input.throttle * 12 * dt)
+            this.spec.vMin,
+            Math.min(this.spec.vMax, this.targetAirspeed + input.throttle * 12 * dt)
           );
         }
 
@@ -319,15 +339,15 @@ export class FixedWingController {
           Math.min((14 * Math.PI) / 180, altErr * this.altToPitchKp + 0.025 + bankPitchComp)
         );
 
-        // Stall protection: if airspeed drops near stall (< 18 m/s), force nose level/down and add power
-        if (airspeed < 18.0 && !plane.isGrounded) {
+        // Stall protection: if airspeed drops near stall, force nose level/down and add power
+        if (airspeed < this.spec.vMin && !plane.isGrounded) {
           targetPitch = Math.min(targetPitch, (1.5 * Math.PI) / 180);
         }
 
         // Autothrottle for target airspeed + climb energy feedforward
         const spdAdj = this.speedPID.update(this.targetAirspeed - airspeed, dt);
         const climbFF = Math.max(-0.15, Math.min(0.38, targetPitch * 1.4));
-        throttle = Math.max(0.06, Math.min(1.0, 0.24 + spdAdj + climbFF));
+        throttle = Math.max(0.06, Math.min(1.0, this.spec.cruiseThrottle + spdAdj + climbFF));
       }
 
       // Inner attitude PIDs -> Control surfaces
@@ -340,14 +360,14 @@ export class FixedWingController {
           Math.min(0.6, Math.sin(roll) * 0.28 + omega.y * this.yawDamperKp + input.yaw * 0.6)
         );
       }
-    } else if (this.mode === 'STABILIZE') {
+    } else if (mode === 'STABILIZE') {
       // --- FLY-BY-WIRE ANGLE MODE (FBW-A) ---
       // S (-1) pulls nose UP (+pitch), W (+1) pushes nose DOWN (-pitch)
       targetPitch = -input.pitch * ((24 * Math.PI) / 180);
       targetRoll = input.roll * ((48 * Math.PI) / 180);
 
       // Automatic stall protection
-      if (airspeed < 17.5 && !plane.isGrounded) {
+      if (airspeed < this.spec.vMin - 0.5 && !plane.isGrounded) {
         targetPitch = Math.min(targetPitch, 0.02);
       }
 

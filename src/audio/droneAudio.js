@@ -78,7 +78,7 @@ export class DroneAudio {
     noise.start();
   }
 
-  update(motorOmega, maxOmega, isFixedWing = false) {
+  update(motorOmega, maxOmega, isFixedWing = false, tone = 1) {
     if (!this.enabled || !this.ctx) return;
     const now = this.ctx.currentTime;
     let avgNorm = 0;
@@ -87,7 +87,7 @@ export class DroneAudio {
       const norm = Math.max(0, Math.min(1.2, motorOmega[i] / maxOmega));
       avgNorm += norm * 0.25;
       // Deeper turboprop pusher-propeller hum vs higher-pitched quadcopter brushless motors
-      const freq = isFixedWing ? 42 + norm * 105 + i * 1.4 : 55 + norm * 310 + i * 2.5;
+      const freq = tone * (isFixedWing ? 42 + norm * 105 + i * 1.4 : 55 + norm * 310 + i * 2.5);
       this.oscillators[i].frequency.setTargetAtTime(freq, now, 0.03);
       this.gains[i].gain.setTargetAtTime(norm > 0.03 ? 0.08 + norm * 0.16 : 0, now, 0.04);
     }
