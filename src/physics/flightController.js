@@ -6,7 +6,7 @@ import { DRONE_SPECS } from './dronePhysics.js';
  * Reads from simulated IMU/Baro/GPS sensors (drone.sensors)
  */
 
-class PID {
+export class PID {
   constructor(kp, ki, kd, iLimit = 1.0, outLimit = 1.0) {
     this.kp = kp;
     this.ki = ki;
@@ -38,25 +38,111 @@ class PID {
   }
 }
 
+/** Hover throttle (rotor speed fraction) of the empty aircraft in typical air. */
+export function hoverThrottleOf(spec) {
+  if (spec.hoverThrottle) return spec.hoverThrottle;
+  const perRotor = (spec.baseMass * spec.gravity) / spec.rotors.length;
+  return Math.sqrt(perRotor / (spec.kT * 0.95)) / spec.maxOmegaNom;
+}
+
+/**
+ * How strongly each axis accelerates per unit of mixer command, from geometry and inertia.
+ * Dividing the reference quad's figure by it lets one set of PID gains fly every airframe.
+ */
+function axisAuthority(spec) {
+  const dT = (2 * spec.baseMass * spec.gravity) / spec.rotors.length / hoverThrottleOf(spec);
+  const mix = buildMixer(spec.rotors);
+  const sum = (f) => spec.rotors.reduce((a, r, i) => a + f(r, mix[i]), 0);
+  return {
+    pitch: (dT * sum((r, m) => -r.z * m.pitch)) / spec.baseIxx,
+    roll: (dT * sum((r, m) => r.x * m.roll)) / spec.baseIzz,
+    yaw: (dT * (spec.kQ / spec.kT) * spec.rotors.length) / spec.baseIyy,
+  };
+}
+
+/** Per-rotor weights of the pitch-up / roll-left / yaw-left commands for any rotor layout. */
+export function buildMixer(rotors) {
+  const maxX = Math.max(...rotors.map((r) => Math.abs(r.x)));
+  const maxZ = Math.max(...rotors.map((r) => Math.abs(r.z)));
+  return rotors.map((r) => ({ pitch: -r.z / maxZ, roll: r.x / maxX, yaw: r.spin }));
+}
+
+// Captured once: the engine lab can later change the quadcopter's motor constants
+const REFERENCE_AUTHORITY = axisAuthority(DRONE_SPECS);
+
+/** Rate loop + mixer shared by the multirotors and the lift rotors of the VTOL. */
+export class RateLoop {
+  constructor(spec) {
+    this.mixer = buildMixer(spec.rotors);
+    const ref = REFERENCE_AUTHORITY;
+    const own = axisAuthority(spec);
+    // Bigger rotors spool more slowly, so the loop has to be proportionally calmer
+    this.response = Math.min(1.35, DRONE_SPECS.motorTau / spec.motorTau);
+    this.scale = {
+      pitch: (ref.pitch / own.pitch) * this.response,
+      roll: (ref.roll / own.roll) * this.response,
+      yaw: (ref.yaw / own.yaw) * this.response,
+    };
+    this.pitch = new PID(0, 0, 0, 0.42, 0.6);
+    this.roll = new PID(0, 0, 0, 0.42, 0.6);
+    this.yaw = new PID(0, 0, 0, 0.35, 0.55);
+    this.setGains({ rateKp: 0.18, rateKi: 0.06, rateKd: 0.0045 });
+    this._apply(this.yaw, this.scale.yaw, { rateKp: 0.32, rateKi: 0.08, rateKd: 0.002 });
+  }
+
+  /** Gains are given for the reference quadcopter and rescaled to this airframe. */
+  setGains(gains) {
+    this._apply(this.pitch, this.scale.pitch, gains);
+    this._apply(this.roll, this.scale.roll, gains);
+  }
+
+  _apply(pid, scale, { rateKp, rateKi, rateKd }) {
+    if (rateKp !== undefined) pid.kp = rateKp * scale;
+    if (rateKi !== undefined) pid.ki = rateKi * scale * this.response;
+    if (rateKd !== undefined) pid.kd = (rateKd * scale) / this.response;
+  }
+
+  reset() {
+    this.pitch.reset();
+    this.roll.reset();
+    this.yaw.reset();
+  }
+
+  /** @returns {number[]} rotor commands 0..1 */
+  update(throttle, target, omega, dt, minIdle = 0.08) {
+    const p = this.pitch.update(target.x - omega.x, dt);
+    const r = this.roll.update(target.z - omega.z, dt);
+    const y = this.yaw.update(target.y - omega.y, dt);
+    const cmds = this.mixer.map((m) => throttle + p * m.pitch + r * m.roll + y * m.yaw);
+
+    // Airmode desaturation: shift all rotors together so attitude authority survives
+    const over = Math.max(...cmds) - 1;
+    if (over > 0) cmds.forEach((_, i) => (cmds[i] -= over));
+    const under = minIdle - Math.min(...cmds);
+    if (under > 0) cmds.forEach((_, i) => (cmds[i] += under));
+    return cmds.map((c) => Math.max(0, Math.min(1, c)));
+  }
+}
+
 export class FlightController {
-  constructor() {
+  constructor(spec = DRONE_SPECS) {
+    this.spec = spec;
     this.mode = 'HOVER'; // 'HOVER' | 'STABILIZE' | 'ACRO'
     this.targetAltitude = 3.5;
     this.autoTakeoff = false;
     this.autoLand = false;
 
     // Live-tunable PIDs
-    this.pitchRatePID = new PID(0.18, 0.06, 0.0045, 0.42, 0.6);
-    this.rollRatePID = new PID(0.18, 0.06, 0.0045, 0.42, 0.6);
-    this.yawRatePID = new PID(0.32, 0.08, 0.002, 0.35, 0.55);
-
-    this.angleKp = 5.2;
+    this.rateLoop = new RateLoop(spec);
+    this.angleScale = this.rateLoop.response;
+    this.angleKp = 5.2 * this.angleScale;
 
     this.altPID = new PID(1.6, 0.06, 0.22, 0.55, 6.0);
-    this.vzPID = new PID(0.14, 0.11, 0.008, 0.48, 0.55);
 
-    // Base hover throttle feedforward for empty 1.45kg drone at sea level
-    this.baseHoverThrottleNorm = 0.642;
+    // Base hover throttle feedforward for the empty aircraft
+    this.baseHoverThrottleNorm = hoverThrottleOf(spec);
+    const lift = this.baseHoverThrottleNorm / DRONE_SPECS.hoverThrottle;
+    this.vzPID = new PID(0.14 * lift, 0.11 * lift, 0.008 * lift, 0.48, 0.55);
 
     // Exposed setpoints for real-time oscilloscope & blackbox telemetry
     this.lastThrottle = 0;
@@ -73,20 +159,9 @@ export class FlightController {
   }
 
   setPIDGains({ rateKp, rateKi, rateKd, angleKp, altKp }) {
-    if (rateKp !== undefined) {
-      this.pitchRatePID.kp = rateKp;
-      this.rollRatePID.kp = rateKp;
-    }
-    if (rateKi !== undefined) {
-      this.pitchRatePID.ki = rateKi;
-      this.rollRatePID.ki = rateKi;
-    }
-    if (rateKd !== undefined) {
-      this.pitchRatePID.kd = rateKd;
-      this.rollRatePID.kd = rateKd;
-    }
+    this.rateLoop.setGains({ rateKp, rateKi, rateKd });
     if (angleKp !== undefined) {
-      this.angleKp = angleKp;
+      this.angleKp = angleKp * this.angleScale;
     }
     if (altKp !== undefined) {
       this.altPID.kp = altKp;
@@ -112,9 +187,7 @@ export class FlightController {
   }
 
   resetIntegrators() {
-    this.pitchRatePID.reset();
-    this.rollRatePID.reset();
-    this.yawRatePID.reset();
+    this.rateLoop.reset();
     this.altPID.reset();
     this.vzPID.reset();
   }
@@ -142,7 +215,7 @@ export class FlightController {
     this.activeTest = testName;
     this.testTimer = 0;
 
-    const currentAlt = Math.max(3.5, drone.position.y - DRONE_SPECS.skidHeight);
+    const currentAlt = Math.max(3.5, drone.position.y - this.spec.skidHeight);
     this.testBaseAlt = currentAlt;
 
     if (testName === 'STEP_ALT') {
@@ -163,6 +236,10 @@ export class FlightController {
     }
   }
 
+  motorsOff() {
+    return new Array(this.spec.rotors.length).fill(0);
+  }
+
   stopTest() {
     this.activeTest = null;
     this.activeWaypoint = null;
@@ -174,7 +251,7 @@ export class FlightController {
       this.stopTest();
       this.resetIntegrators();
       this.lastThrottle = 0;
-      return [0, 0, 0, 0];
+      return this.motorsOff();
     }
 
     // Cancel automated test if pilot moves sticks manually
@@ -196,8 +273,11 @@ export class FlightController {
     const yaw = drone.sensors.yaw;
 
     // Voltage compensation feedforward
-    const voltComp = DRONE_SPECS.batteryNominalV / Math.max(12.2, drone.batteryVoltage);
-    const baseHover = this.baseHoverThrottleNorm * voltComp;
+    const voltComp =
+      this.spec.batteryNominalV / Math.max(12.2 * drone.packScale, drone.batteryVoltage);
+    // Rotor speed for hover grows with the square root of the carried weight
+    const loadComp = Math.sqrt(drone.totalMass / this.spec.baseMass);
+    const baseHover = this.baseHoverThrottleNorm * voltComp * loadComp;
 
     // Tilt compensation
     const upY = new THREE.Vector3(0, 1, 0).applyQuaternion(drone.quaternion).y;
@@ -219,6 +299,7 @@ export class FlightController {
       // --- AUTOMATED TEST MANEUVER OVERRIDES ---
       let autoPitchCmd = null;
       let autoRollCmd = null;
+      const brake = 0.14 * Math.min(1, this.angleScale); // rad of tilt per m/s of velocity error
 
       if (this.activeTest) {
         this.testTimer += dt;
@@ -266,8 +347,8 @@ export class FlightController {
             const errFwd = -errVx * sinY - errVz * cosY;
             const errRight = errVx * cosY - errVz * sinY;
 
-            autoPitchCmd = Math.max(-0.34, Math.min(0.34, -errFwd * 0.14));
-            autoRollCmd = Math.max(-0.34, Math.min(0.34, errRight * 0.14));
+            autoPitchCmd = Math.max(-0.34, Math.min(0.34, -errFwd * brake));
+            autoRollCmd = Math.max(-0.34, Math.min(0.34, errRight * brake));
           }
         }
       }
@@ -284,7 +365,7 @@ export class FlightController {
           this.targetAltitude = 0;
           this.resetIntegrators();
           this.lastThrottle = 0;
-          return [0, 0, 0, 0];
+          return this.motorsOff();
         }
       } else {
         if (Math.abs(input.throttle) > 0.02) {
@@ -297,7 +378,7 @@ export class FlightController {
         if (drone.isGrounded && this.targetAltitude <= 0.05 && input.throttle <= 0) {
           this.resetIntegrators();
           this.lastThrottle = 0;
-          return [0, 0, 0, 0];
+          return this.motorsOff();
         }
 
         if (this.autoTakeoff && Math.abs(this.targetAltitude - altitude) < 0.25) {
@@ -317,20 +398,20 @@ export class FlightController {
       const vForward = -vel.x * sinY - vel.z * cosY;
       const vRight = vel.x * cosY - vel.z * sinY;
 
-      const maxTilt = (30 * Math.PI) / 180;
+      const maxTilt = (this.spec.hoverTiltDeg * Math.PI) / 180;
       targetPitchAngle = -input.pitch * maxTilt;
       targetRollAngle = input.roll * maxTilt;
 
       if (autoPitchCmd !== null) {
         targetPitchAngle = autoPitchCmd;
       } else if (Math.abs(input.pitch) < 0.05) {
-        targetPitchAngle = Math.max(-0.34, Math.min(0.34, vForward * 0.14));
+        targetPitchAngle = Math.max(-0.34, Math.min(0.34, vForward * brake));
       }
 
       if (autoRollCmd !== null) {
         targetRollAngle = autoRollCmd;
       } else if (Math.abs(input.roll) < 0.05) {
-        targetRollAngle = Math.max(-0.34, Math.min(0.34, -vRight * 0.14));
+        targetRollAngle = Math.max(-0.34, Math.min(0.34, -vRight * brake));
       }
 
       targetPitchRate = (targetPitchAngle - pitch) * this.angleKp;
@@ -340,10 +421,10 @@ export class FlightController {
       if (drone.isGrounded && input.throttle <= 0) {
         this.resetIntegrators();
         this.lastThrottle = 0;
-        return [0, 0, 0, 0];
+        return this.motorsOff();
       }
       throttle = Math.max(0.08, Math.min(1.0, baseHover + input.throttle * 0.36));
-      const maxTilt = (38 * Math.PI) / 180;
+      const maxTilt = (this.spec.stabilizeTiltDeg * Math.PI) / 180;
       targetPitchAngle = -input.pitch * maxTilt;
       targetRollAngle = input.roll * maxTilt;
 
@@ -355,10 +436,10 @@ export class FlightController {
       if (drone.isGrounded && input.throttle <= 0) {
         this.resetIntegrators();
         this.lastThrottle = 0;
-        return [0, 0, 0, 0];
+        return this.motorsOff();
       }
       throttle = Math.max(0.1, Math.min(1.0, baseHover + input.throttle * 0.38));
-      const maxRate = (300 * Math.PI) / 180;
+      const maxRate = (this.spec.acroRateDeg * Math.PI) / 180;
       targetPitchRate = -input.pitch * maxRate;
       targetRollRate = -input.roll * maxRate;
       targetYawRate = -input.yaw * ((240 * Math.PI) / 180);
@@ -367,42 +448,12 @@ export class FlightController {
     this.targetPitchDeg = (targetPitchAngle * 180) / Math.PI;
     this.targetRollDeg = (targetRollAngle * 180) / Math.PI;
 
-    // Inner Rate PID loop
-    const pitchCmd = this.pitchRatePID.update(targetPitchRate - omega.x, dt);
-    const rollCmd = this.rollRatePID.update(targetRollRate - omega.z, dt);
-    const yawCmd = this.yawRatePID.update(targetYawRate - omega.y, dt);
-
-    // X-Frame Motor Mixer
-    let m0 = throttle + pitchCmd + rollCmd - yawCmd; // Front-Right (CCW)
-    let m1 = throttle - pitchCmd - rollCmd - yawCmd; // Rear-Left   (CCW)
-    let m2 = throttle + pitchCmd - rollCmd + yawCmd; // Front-Left  (CW)
-    let m3 = throttle - pitchCmd + rollCmd + yawCmd; // Rear-Right  (CW)
-
-    // Airmode desaturation
-    const maxM = Math.max(m0, m1, m2, m3);
-    if (maxM > 1.0) {
-      const shift = maxM - 1.0;
-      m0 -= shift;
-      m1 -= shift;
-      m2 -= shift;
-      m3 -= shift;
-    }
-    const minIdle = 0.08;
-    const minM = Math.min(m0, m1, m2, m3);
-    if (minM < minIdle) {
-      const shift = minIdle - minM;
-      m0 += shift;
-      m1 += shift;
-      m2 += shift;
-      m3 += shift;
-    }
-
     this.lastThrottle = Math.max(0, Math.min(1, throttle));
-    return [
-      Math.max(0, Math.min(1, m0)),
-      Math.max(0, Math.min(1, m1)),
-      Math.max(0, Math.min(1, m2)),
-      Math.max(0, Math.min(1, m3)),
-    ];
+    return this.rateLoop.update(
+      throttle,
+      { x: targetPitchRate, y: targetYawRate, z: targetRollRate },
+      omega,
+      dt
+    );
   }
 }

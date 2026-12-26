@@ -1,0 +1,243 @@
+import { DRONE_SPECS } from './dronePhysics.js';
+import { FIXED_WING_SPECS } from './fixedWingPhysics.js';
+
+/**
+ * Airframe data for the additional aircraft types. Each entry overrides the
+ * reference 450 mm quadcopter or MALE UAV; masses, propeller sizes and powers
+ * follow typical real machines of the class rather than one specific product.
+ */
+
+/** `count` rotors on a circle, first one at `startDeg` clockwise from the nose, alternating spin. */
+function ringLayout(count, radius, startDeg) {
+  return Array.from({ length: count }, (_, id) => {
+    const a = ((startDeg + (id * 360) / count) * Math.PI) / 180;
+    return {
+      id,
+      name: `M${id + 1}`,
+      x: Math.sin(a) * radius,
+      z: -Math.cos(a) * radius,
+      spin: id % 2 ? -1 : 1,
+    };
+  });
+}
+
+/** Same rotor order and spins as the reference quadcopter: FR, RL, FL, RR. */
+const xLayout = (x, z) =>
+  DRONE_SPECS.rotors.map((r) => ({ ...r, x: Math.sign(r.x) * x, z: Math.sign(r.z) * z }));
+
+// 5-inch FPV racer, 6S: thrust-to-weight above 8, almost no inertia
+const FPV_ARM = 0.112;
+export const FPV_SPECS = {
+  ...DRONE_SPECS,
+  baseMass: 0.68,
+  armLength: FPV_ARM,
+  propRadius: 0.0635,
+  rotorHeightOffset: 0.04,
+  skidHeight: 0.036,
+  baseIxx: 0.0026,
+  baseIyy: 0.0046,
+  baseIzz: 0.0024,
+  rotorInertia: 4.2e-6,
+  maxOmegaNom: 2700,
+  kT: 1.92e-6,
+  kQ: 2.51e-8,
+  motorTau: 0.022,
+  cdAreaX: 0.012,
+  cdAreaY: 0.021,
+  cdAreaZ: 0.01,
+  inducedDragCoeff: 0.055,
+  bladeFlapPitchCoeff: 0.0012,
+  rotDragX: 0.0011,
+  rotDragY: 0.0018,
+  rotDragZ: 0.0011,
+  cells: 6,
+  batteryCapacityAh: 1.3,
+  batteryNominalV: 22.8,
+  batteryInternalR: 0.022,
+  avionicsCurrentA: 0.45,
+  motorThermalCap: 14.0,
+  motorWindingR: 0.045,
+  hoverThrottle: 0,
+  payloadScale: 0.2,
+  bodyRadius: 0.18,
+  hoverTiltDeg: 38,
+  stabilizeTiltDeg: 58,
+  acroRateDeg: 620,
+  rotors: xLayout(FPV_ARM / Math.SQRT2, FPV_ARM / Math.SQRT2),
+};
+
+// 900 mm camera hexacopter with 15-inch propellers
+export const HEXA_SPECS = {
+  ...DRONE_SPECS,
+  baseMass: 6.6,
+  armLength: 0.45,
+  propRadius: 0.19,
+  rotorHeightOffset: 0.33,
+  skidHeight: 0.3,
+  baseIxx: 0.165,
+  baseIyy: 0.29,
+  baseIzz: 0.165,
+  rotorInertia: 2.6e-4,
+  maxOmegaNom: 640,
+  kT: 5.86e-5,
+  kQ: 1.22e-6,
+  motorTau: 0.05,
+  cdAreaX: 0.12,
+  cdAreaY: 0.24,
+  cdAreaZ: 0.12,
+  inducedDragCoeff: 0.42,
+  bladeFlapPitchCoeff: 0.006,
+  rotDragX: 0.07,
+  rotDragY: 0.11,
+  rotDragZ: 0.07,
+  cells: 6,
+  batteryCapacityAh: 12,
+  batteryNominalV: 22.8,
+  batteryInternalR: 0.012,
+  avionicsCurrentA: 1.6,
+  motorThermalCap: 52.0,
+  motorWindingR: 0.06,
+  hoverThrottle: 0,
+  payloadScale: 2,
+  bodyRadius: 0.66,
+  hoverTiltDeg: 25,
+  stabilizeTiltDeg: 35,
+  acroRateDeg: 180,
+  rotors: ringLayout(6, 0.45, 30),
+};
+
+// 1.9 m agricultural octocopter; the payload slider fills its 16-litre tank
+export const OCTO_SPECS = {
+  ...DRONE_SPECS,
+  baseMass: 26,
+  armLength: 0.95,
+  propRadius: 0.355,
+  rotorHeightOffset: 0.62,
+  skidHeight: 0.55,
+  baseIxx: 3.2,
+  baseIyy: 5.8,
+  baseIzz: 3.2,
+  rotorInertia: 5.5e-3,
+  maxOmegaNom: 375,
+  kT: 7.11e-4,
+  kQ: 2.67e-5,
+  motorTau: 0.085,
+  cdAreaX: 0.38,
+  cdAreaY: 0.9,
+  cdAreaZ: 0.38,
+  inducedDragCoeff: 1.9,
+  bladeFlapPitchCoeff: 0.012,
+  rotDragX: 1.1,
+  rotDragY: 1.7,
+  rotDragZ: 1.1,
+  cells: 12,
+  batteryCapacityAh: 22,
+  batteryNominalV: 45.6,
+  batteryInternalR: 0.011,
+  avionicsCurrentA: 2.2,
+  motorThermalCap: 230.0,
+  motorWindingR: 0.03,
+  hoverThrottle: 0,
+  payloadScale: 16 / 1.4,
+  bodyRadius: 1.32,
+  hoverTiltDeg: 18,
+  stabilizeTiltDeg: 25,
+  acroRateDeg: 90,
+  rotors: ringLayout(8, 0.95, 22.5),
+};
+
+// 2.1 m electric flying wing for mapping; aerodynamic data in the range published for the Skywalker X8
+export const WING_SPECS = {
+  ...FIXED_WING_SPECS,
+  baseMass: 4.2,
+  wingspan: 2.1,
+  wingArea: 0.8,
+  meanChord: 0.357,
+  gearHeight: 0.09,
+  baseIxx: 0.14,
+  baseIyy: 0.4,
+  baseIzz: 0.335,
+  cL0: 0.087,
+  cLAlpha: 4.02,
+  stallAngleRad: (14 * Math.PI) / 180,
+  cD0: 0.022,
+  oswaldE: 0.85,
+  cM0: 0.0227,
+  cMAlpha: -0.463,
+  cMq: -1.9,
+  cLBeta: -0.085,
+  cLp: -0.404,
+  cNBeta: 0.045,
+  cNr: -0.035,
+  cYBeta: -0.195,
+  cLDeltaA: 0.12,
+  cMDeltaE: 0.229,
+  cNDeltaR: 0, // no rudder: elevons only, winglets keep it straight
+  maxStaticThrustN: 23,
+  maxPropRPM: 8600,
+  propRadius: 0.165,
+  engineTau: 0.12,
+  thrustLapseV: 32,
+  energy: 'BATTERY',
+  batteryWh: 178,
+  retractableGear: false,
+  gearDrag: 0,
+  rollingFriction: 0.45, // lands on its belly
+  payloadScale: 0.7,
+  catapult: { accel: 42, length: 3.2, angleDeg: 13, height: 0.62 },
+  vRotate: 0,
+  vMin: 12.5,
+  vCruise: 18,
+  vMax: 28,
+  vLand: 13.5,
+  landPitchDeg: -7,
+  patternAlt: 15,
+  flare: { alt: 1.3, cutAlt: 6, pitchDeg: 4 },
+  cruiseThrottle: 0.26,
+  cruiseAltitude: 30,
+  loiterRadius: 62,
+  gain: { pitch: 0.9, roll: 0.3 },
+};
+
+// 3.4 m quadplane: four lift rotors for vertical flight, wing + pusher propeller for cruise
+export const VTOL_SPECS = {
+  ...FIXED_WING_SPECS,
+  baseMass: 14.5,
+  wingspan: 3.4,
+  wingArea: 1.02,
+  meanChord: 0.3,
+  gearHeight: 0.42,
+  baseIxx: 2.2,
+  baseIyy: 5.2,
+  baseIzz: 3.6,
+  cL0: 0.35,
+  cLAlpha: 5.2,
+  cD0: 0.045, // booms and stopped rotors
+  cMAlpha: -1.05,
+  maxStaticThrustN: 78,
+  maxPropRPM: 6800,
+  propRadius: 0.2,
+  engineTau: 0.14,
+  thrustLapseV: 38,
+  energy: 'BATTERY',
+  batteryWh: 960,
+  retractableGear: false,
+  gearDrag: 0.01,
+  payloadScale: 2.5,
+  runwayZ: 40,
+  vMin: 16.5,
+  vCruise: 22,
+  vMax: 32,
+  vLand: 17,
+  cruiseThrottle: 0.32,
+  cruiseAltitude: 30,
+  loiterRadius: 78,
+  gain: { pitch: 0.8, roll: 0.7 },
+  // Lift system
+  rotors: xLayout(0.62, 0.68),
+  rotorMaxThrustN: 76,
+  rotorMaxOmega: 760,
+  rotorRadius: 0.24,
+  rotorTorqueRatio: 0.0215, // m, reaction torque per newton of thrust
+  motorTau: 0.055,
+};

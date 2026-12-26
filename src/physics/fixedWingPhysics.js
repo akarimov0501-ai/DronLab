@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /**
- * High-Fidelity 6-DOF Fixed-Wing MALE UAV Aerodynamics Engine
+ * High-Fidelity 6-DOF Fixed-Wing UAV Aerodynamics Engine (MALE UAV by default)
  * Models an MQ-9-class high-aspect-ratio long-endurance pusher-propeller UAV
  * scaled cleanly for the UAV Proving Ground (6.4m wingspan, 48kg base mass).
  *
@@ -56,19 +56,43 @@ export const FIXED_WING_SPECS = {
   maxPropRPM: 2400,          // Pusher prop RPM
   engineTau: 0.42,           // Turboprop spool lag (s)
   fuelCapacityKg: 14.0,      // Jet-A fuel load
+  thrustLapseV: 42.0,        // Airspeed at which propeller thrust has halved (m/s)
+  // Airframe-dependent settings that other fixed-wing types override (see airframes.js)
+  energy: 'FUEL',            // 'FUEL' | 'BATTERY'
+  retractableGear: true,
+  gearDrag: 0.018,
+  rollingFriction: 0.025,
+  payloadScale: 20,          // kg per unit of the 0..1.4 payload slider
+  catapult: null,            // { accel, length, angleDeg, height } for rail-launched types
+  runwayZ: 78,               // parked position on the runway centreline
+  // Autopilot numbers (m/s, m)
+  vRotate: 18.0,
+  vMin: 18.0,
+  vCruise: 28.0,
+  vMax: 44.0,
+  vLand: 19.5,
+  landPitchDeg: -4.5,
+  patternAlt: 0,             // > 0: spiral down to this height before the final approach
+  flare: { alt: 3.0, cutAlt: 2.2, pitchDeg: 5.5 },
+  cruiseThrottle: 0.24,
+  cruiseAltitude: 28.0,
+  loiterRadius: 90.0,
+  gain: { pitch: 1, roll: 1 }, // attitude-PID scale relative to the MALE airframe
 };
-
-const AR = (FIXED_WING_SPECS.wingspan * FIXED_WING_SPECS.wingspan) / FIXED_WING_SPECS.wingArea;
 
 function gaussianRand() {
   return (Math.random() + Math.random() + Math.random() - 1.5) * 1.1547;
 }
 
 export class FixedWingPhysics {
-  constructor() {
+  /** @param {typeof FIXED_WING_SPECS} spec airframe description */
+  constructor(spec = FIXED_WING_SPECS) {
+    this.spec = spec;
+    this.aspectRatio = (spec.wingspan * spec.wingspan) / spec.wingArea;
+    this.railTravel = null; // metres travelled on the launch rail, null = not on the rail
     this.type = 'FIXED_WING';
     // Spawn on the Asphalt Runway (X = -15, Z = +55, facing North -Z)
-    this.position = new THREE.Vector3(-15, FIXED_WING_SPECS.gearHeight, 55);
+    this.position = new THREE.Vector3(-15, this.spec.gearHeight, 55);
     this.velocity = new THREE.Vector3(0, 0, 0);
     this.quaternion = new THREE.Quaternion(0, 0, 0, 1);
     this.angularVelocity = new THREE.Vector3(0, 0, 0);
@@ -81,12 +105,14 @@ export class FixedWingPhysics {
     this.throttleActual = 0; // 0..1 after engine spool lag
     this.propRPM = 0;
     this.engineHealth = 1.0; // 0..1 fault injection
-    this.engineTempC = 320;  // EGT °C
+    this.engineTempC = this.restTempC; // EGT or motor winding, °C
 
     // Fuel / Energy (0..1)
     this.fuelLevel = 1.0;
     this.fuelUsedKg = 0;
     this.fuelFlowKgh = 0;
+    this.powerW = 0;             // Electrical power, battery types only
+    this.energyUsedWh = 0;
 
     // Testbed configurable parameters
     this.payloadMass = 0.0;      // 0..25 kg (scaled from slider)
@@ -101,10 +127,10 @@ export class FixedWingPhysics {
     this.gustPulsePeak = 0;
     this.sensorNoiseEnabled = true;
 
-    this.totalMass = FIXED_WING_SPECS.baseMass;
-    this.Ixx = FIXED_WING_SPECS.baseIxx;
-    this.Iyy = FIXED_WING_SPECS.baseIyy;
-    this.Izz = FIXED_WING_SPECS.baseIzz;
+    this.totalMass = this.spec.baseMass;
+    this.Ixx = this.spec.baseIxx;
+    this.Iyy = this.spec.baseIyy;
+    this.Izz = this.spec.baseIzz;
     this.recomputeMassProperties();
 
     // Aerodynamic telemetry outputs
@@ -143,17 +169,31 @@ export class FixedWingPhysics {
     };
   }
 
+  /** A turboprop keeps turning at idle; an electric motor stops. */
+  get idleRPM() {
+    return this.spec.energy === 'BATTERY' ? 0 : 420;
+  }
+
+  get restTempC() {
+    return this.spec.energy === 'BATTERY' ? (this.ambientTempC ?? 22) : 320;
+  }
+
+  /** Height of the CoM above the ground when parked. */
+  get groundClearance() {
+    return this.spec.gearHeight;
+  }
+
   recomputeMassProperties() {
-    this.totalMass = FIXED_WING_SPECS.baseMass + this.payloadMass;
-    const mScale = this.totalMass / FIXED_WING_SPECS.baseMass;
-    this.Ixx = FIXED_WING_SPECS.baseIxx * mScale;
-    this.Iyy = FIXED_WING_SPECS.baseIyy * mScale;
-    this.Izz = FIXED_WING_SPECS.baseIzz * mScale;
+    this.totalMass = this.spec.baseMass + this.payloadMass;
+    const mScale = this.totalMass / this.spec.baseMass;
+    this.Ixx = this.spec.baseIxx * mScale;
+    this.Iyy = this.spec.baseIyy * mScale;
+    this.Izz = this.spec.baseIzz * mScale;
   }
 
   setPayload(massKg, cogX = this.cogOffsetX, cogZ = this.cogOffsetZ) {
-    // Map slider 0..1.4 -> 0..28 kg realistic MALE payload
-    this.payloadMass = Math.max(0, Math.min(28, massKg * 20));
+    // Slider 0..1.4 is scaled to what the airframe can carry (28 kg for the MALE UAV)
+    this.payloadMass = Math.max(0, Math.min(1.4, massKg)) * this.spec.payloadScale;
     this.cogOffsetX = cogX;
     this.cogOffsetZ = cogZ;
     this.recomputeMassProperties();
@@ -177,30 +217,69 @@ export class FixedWingPhysics {
     this.angularVelocity.set(0, 0, 0);
     this.quaternion.set(0, 0, 0, 1); // Heading North (-Z)
 
+    this.railTravel = null;
+
     if (airborne) {
-      // Launch in smooth cruise over the proving ground at 26m altitude, 28 m/s
-      this.position.set(-15, 26.0, 55);
-      this.velocity.set(0, 0, -28.0);
+      // Start in smooth cruise over the proving ground
+      this.position.set(-15, this.spec.cruiseAltitude - 2, 55);
+      this.velocity.set(0, 0, -this.spec.vCruise);
       this.throttleActual = 0.42;
-      this.propRPM = FIXED_WING_SPECS.maxPropRPM * 0.65;
-      this.gearDeployed = 0.0;
+      this.propRPM = this.spec.maxPropRPM * 0.65;
+      this.gearDeployed = this.spec.retractableGear ? 0.0 : 1.0;
       this.isGrounded = false;
     } else {
       // Aligned at the South threshold of the Asphalt Runway facing North (-Z)
-      this.position.set(-15, FIXED_WING_SPECS.gearHeight, 78);
+      this.position.set(-15, this.spec.gearHeight, this.spec.runwayZ);
       this.velocity.set(0, 0, 0);
       this.throttleActual = 0.0;
-      this.propRPM = 450;
+      this.propRPM = this.idleRPM;
       this.gearDeployed = 1.0;
       this.isGrounded = true;
+      if (this.spec.catapult) this.mountOnRail();
     }
+  }
+
+  /** A landed aircraft goes back to its catapult or, when it stopped off the runway, to the threshold. */
+  prepareTakeoff() {
+    if (!this.isGrounded || this.railTravel !== null || this.velocity.lengthSq() > 4) return;
+    const onRunway = Math.abs(this.position.x + 15) < 4 && this.position.z > 20 && this.position.z < 90;
+    if (this.spec.catapult || !onRunway) this.reset(false);
+  }
+
+  mountOnRail() {
+    this.railTravel = 0;
+    this.placeOnRail();
+  }
+
+  placeOnRail() {
+    const { angleDeg, height } = this.spec.catapult;
+    const a = (angleDeg * Math.PI) / 180;
+    this.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), a);
+    this.position.set(
+      -15,
+      height + this.railTravel * Math.sin(a),
+      this.spec.runwayZ - this.railTravel * Math.cos(a)
+    );
+  }
+
+  /** Bungee catapult: the rail fixes the attitude, only the speed along it changes. */
+  stepRail(dt) {
+    const { accel, length } = this.spec.catapult;
+    const speed = this.velocity.length();
+    const a = speed > 0 || this.throttleActual > 0.6 ? accel : 0;
+    this.railTravel += speed * dt + 0.5 * a * dt * dt;
+    this.placeOnRail();
+    this.velocity.set(0, 0, -(speed + a * dt)).applyQuaternion(this.quaternion);
+    this.angularVelocity.set(0, 0, 0);
+    if (this.railTravel >= length) this.railTravel = null;
   }
 
   refuel() {
     this.fuelLevel = 1.0;
     this.fuelUsedKg = 0;
+    this.energyUsedWh = 0;
     this.engineHealth = 1.0;
-    this.engineTempC = 320;
+    this.engineTempC = this.restTempC;
   }
 
   setObstacles(obstacles) {
@@ -273,12 +352,12 @@ export class FixedWingPhysics {
    */
   computeAeroCoefficients(alpha, alt) {
     const absA = Math.abs(alpha);
-    const stallA = FIXED_WING_SPECS.stallAngleRad;
+    const stallA = this.spec.stallAngleRad;
     const flapLift = this.flaps * 0.42;
     const flapDrag = this.flaps * 0.035;
 
     // Linear wing lift before stall
-    const cLLinear = FIXED_WING_SPECS.cL0 + FIXED_WING_SPECS.cLAlpha * alpha + flapLift;
+    const cLLinear = this.spec.cL0 + this.spec.cLAlpha * alpha + flapLift;
     // Post-stall flat-plate approximation: 1.05 * sin(2*alpha)
     const cLPost = 1.05 * Math.sin(2 * alpha);
 
@@ -287,14 +366,14 @@ export class FixedWingPhysics {
     const cL = cLLinear * (1 - blend) + cLPost * blend;
 
     // Wing Ground Effect reduces induced drag when altitude < wingspan
-    const hOverB = Math.max(0.06, alt / FIXED_WING_SPECS.wingspan);
+    const hOverB = Math.max(0.06, alt / this.spec.wingspan);
     const geDragReduction =
       hOverB < 1.0 ? (16 * hOverB * hOverB) / (1 + 16 * hOverB * hOverB) : 1.0;
 
-    const cDInduced = ((cL * cL) / (Math.PI * FIXED_WING_SPECS.oswaldE * AR)) * geDragReduction;
+    const cDInduced = ((cL * cL) / (Math.PI * this.spec.oswaldE * this.aspectRatio)) * geDragReduction;
     const cDStall = blend * (0.95 * Math.sin(alpha) * Math.sin(alpha));
-    const gearDrag = this.gearDeployed * 0.018;
-    const cD = FIXED_WING_SPECS.cD0 + cDInduced + cDStall + flapDrag + gearDrag;
+    const gearDrag = this.gearDeployed * this.spec.gearDrag;
+    const cD = this.spec.cD0 + cDInduced + cDStall + flapDrag + gearDrag;
 
     return {
       cL,
@@ -306,7 +385,7 @@ export class FixedWingPhysics {
 
   evaluateDerivatives(pos, vel, quat, omega, dtTime) {
     const m = this.totalMass;
-    const alt = Math.max(0, pos.y - FIXED_WING_SPECS.gearHeight);
+    const alt = Math.max(0, pos.y - this.spec.gearHeight);
     const rho = this.computeAirDensity(alt);
     const rhoRatio = rho / 1.225;
 
@@ -326,14 +405,14 @@ export class FixedWingPhysics {
     const beta = vAir > 1.5 ? Math.atan2(vBody.x, Math.max(1.0, vFwd)) : 0;
 
     const aero = this.computeAeroCoefficients(alpha, alt);
-    const S = FIXED_WING_SPECS.wingArea;
-    const b = FIXED_WING_SPECS.wingspan;
-    const cBar = FIXED_WING_SPECS.meanChord;
+    const S = this.spec.wingArea;
+    const b = this.spec.wingspan;
+    const cBar = this.spec.meanChord;
 
     // Lift (perpendicular to relative wind in X-Z symmetry plane) and Drag (opposing vBody)
     const liftMag = qDyn * S * aero.cL;
     const dragMag = qDyn * S * aero.cD;
-    const sideMag = qDyn * S * FIXED_WING_SPECS.cYBeta * beta;
+    const sideMag = qDyn * S * this.spec.cYBeta * beta;
 
     // Convert Lift (perpendicular to airflow) & Drag (strictly opposing vBody) into body frame!
     // Oncoming airflow unit vector in Y-Z plane: (0, +sinA, +cosA)
@@ -352,9 +431,9 @@ export class FixedWingPhysics {
 
     // Pusher Turboprop Thrust along -Z (forward) with realistic momentum-power airspeed lapse
     const canRun = this.armed && !this.crashed && this.fuelLevel > 0.001;
-    const lapse = 1.0 / (1.0 + Math.max(0, vFwd) / 42.0);
+    const lapse = 1.0 / (1.0 + Math.max(0, vFwd) / this.spec.thrustLapseV);
     const thrustMag = canRun
-      ? FIXED_WING_SPECS.maxStaticThrustN * rhoRatio * lapse * this.engineHealth * this.throttleActual
+      ? this.spec.maxStaticThrustN * rhoRatio * lapse * this.engineHealth * this.throttleActual
       : 0;
     const fThrustBody = new THREE.Vector3(0, 0, -thrustMag);
 
@@ -365,7 +444,7 @@ export class FixedWingPhysics {
     const fTotalWorld = fAeroBody.clone().add(fThrustBody).applyQuaternion(quat);
     const accel = new THREE.Vector3(
       fTotalWorld.x / m,
-      fTotalWorld.y / m - FIXED_WING_SPECS.gravity,
+      fTotalWorld.y / m - this.spec.gravity,
       fTotalWorld.z / m
     );
 
@@ -385,18 +464,18 @@ export class FixedWingPhysics {
 
     // Pitch moment (+tauX = nose UP)
     const cM =
-      FIXED_WING_SPECS.cM0 +
-      FIXED_WING_SPECS.cMAlpha * alpha +
-      FIXED_WING_SPECS.cMq * qHat +
-      FIXED_WING_SPECS.cMDeltaE * this.elevator +
+      this.spec.cM0 +
+      this.spec.cMAlpha * alpha +
+      this.spec.cMq * qHat +
+      this.spec.cMDeltaE * this.elevator +
       stallNoseDrop;
     const tauX = qDyn * S * cBar * cM + cogPitchMoment;
 
     // Roll moment (aviation +Cl = roll RIGHT -> in Three.js roll RIGHT is -tauZ!)
     const cRoll =
-      FIXED_WING_SPECS.cLBeta * beta +
-      FIXED_WING_SPECS.cLp * pHat +
-      FIXED_WING_SPECS.cLDeltaA * this.aileron;
+      this.spec.cLBeta * beta +
+      this.spec.cLp * pHat +
+      this.spec.cLDeltaA * this.aileron;
     // Slight wing-drop buffeting during deep stall + realistic pusher prop reaction roll torque
     const stallRollBuffet =
       aero.stallFactor > 0.35 ? 0.08 * aero.stallFactor * Math.sin(dtTime * 9.5) : 0;
@@ -405,15 +484,15 @@ export class FixedWingPhysics {
 
     // Yaw moment (aviation +Cn = yaw RIGHT -> in Three.js yaw RIGHT is -tauY!)
     const cYaw =
-      FIXED_WING_SPECS.cNBeta * beta +
-      FIXED_WING_SPECS.cNr * rHat +
-      FIXED_WING_SPECS.cNDeltaR * this.rudder;
+      this.spec.cNBeta * beta +
+      this.spec.cNr * rHat +
+      this.spec.cNDeltaR * this.rudder;
     const tauY = -(qDyn * S * b * cYaw);
 
     // Add gentle aerodynamic damping at near-zero airspeed (ground stability)
-    const dampX = -0.8 * omega.x;
-    const dampY = -1.2 * omega.y;
-    const dampZ = -1.0 * omega.z;
+    const dampX = -0.05 * this.spec.baseIxx * omega.x;
+    const dampY = -0.0375 * this.spec.baseIyy * omega.y;
+    const dampZ = (-1 / 24) * this.spec.baseIzz * omega.z;
 
     const IwX = this.Ixx * omega.x;
     const IwY = this.Iyy * omega.y;
@@ -478,28 +557,30 @@ export class FixedWingPhysics {
 
     const canRun = this.armed && !this.crashed && this.fuelLevel > 0.001 && this.engineHealth > 0.05;
     const tgtThr = canRun ? Math.max(0, Math.min(1, cmd.throttle)) : 0;
-    const engLag = Math.min(1.0, dt / FIXED_WING_SPECS.engineTau);
+    const engLag = Math.min(1.0, dt / this.spec.engineTau);
     this.throttleActual += (tgtThr - this.throttleActual) * engLag;
 
     // Pusher propeller RPM & Turboprop EGT temperature
     const targetRPM = canRun
-      ? (420 + this.throttleActual * (FIXED_WING_SPECS.maxPropRPM - 420)) * Math.sqrt(this.engineHealth)
+      ? (this.idleRPM + this.throttleActual * (this.spec.maxPropRPM - this.idleRPM)) * Math.sqrt(this.engineHealth)
       : 0;
     this.propRPM += (targetRPM - this.propRPM) * Math.min(1, dt * 4.5);
 
-    const targetEgt = canRun ? 310 + this.throttleActual * 440 : this.ambientTempC;
+    const targetEgt = !canRun
+      ? this.ambientTempC
+      : this.spec.energy === 'BATTERY'
+        ? this.ambientTempC + 6 + this.throttleActual * 48 // brushless motor
+        : 310 + this.throttleActual * 440;
     this.engineTempC += (targetEgt - this.engineTempC) * Math.min(1, dt * 0.6);
 
-    // Fuel consumption (kg/hr -> kg per dt)
-    this.fuelFlowKgh = canRun ? 0.6 + this.throttleActual * 4.8 : 0;
-    const dFuel = (this.fuelFlowKgh / 3600) * dt;
-    this.fuelUsedKg += dFuel;
-    this.fuelLevel = Math.max(0, this.fuelLevel - dFuel / FIXED_WING_SPECS.fuelCapacityKg);
+    this.consumeEnergy(dt, canRun);
 
     // Retractable landing gear logic (auto retracts > 7m AGL, deploys < 6m AGL)
-    const aglPre = Math.max(0, this.position.y - FIXED_WING_SPECS.gearHeight);
-    const tgtGear = aglPre > 7.5 && this.airspeed > 18 ? 0.0 : 1.0;
+    const aglPre = Math.max(0, this.position.y - this.spec.gearHeight);
+    const tgtGear = this.spec.retractableGear && aglPre > 7.5 && this.airspeed > 18 ? 0.0 : 1.0;
     this.gearDeployed += (tgtGear - this.gearDeployed) * Math.min(1, dt * 1.4);
+
+    const onRail = this.railTravel !== null;
 
     // RK4 Integration
     const k1 = this.evaluateDerivatives(
@@ -509,6 +590,15 @@ export class FixedWingPhysics {
       this.angularVelocity,
       this.simTime
     );
+
+    if (onRail) {
+      this.stepRail(dt);
+      this.recordTelemetry(k1.meta);
+      this.isGrounded = true;
+      this.isStalling = false;
+      this.updateSensors();
+      return;
+    }
 
     const p2 = this.position.clone().addScaledVector(k1.dPos, 0.5 * dt);
     const v2 = this.velocity.clone().addScaledVector(k1.dVel, 0.5 * dt);
@@ -562,28 +652,55 @@ export class FixedWingPhysics {
     this.angularVelocity.y += dt6 * (k1.dOmega.y + 2 * k2.dOmega.y + 2 * k3.dOmega.y + k4.dOmega.y);
     this.angularVelocity.z += dt6 * (k1.dOmega.z + 2 * k2.dOmega.z + 2 * k3.dOmega.z + k4.dOmega.z);
 
-    // Save aerodynamic telemetry
-    this.airDensity = k1.meta.rho;
-    this.airspeed = k1.meta.vAir;
-    this.aoaDeg = (k1.meta.alpha * 180) / Math.PI;
-    this.sideslipDeg = (k1.meta.beta * 180) / Math.PI;
-    this.liftN = k1.meta.liftMag;
-    this.dragN = k1.meta.dragMag;
-    this.thrustN = k1.meta.thrustMag;
-    this.liftToDrag = this.dragN > 0.5 ? this.liftN / this.dragN : 0;
-    this.groundEffectFactor = k1.meta.geBonus;
-    this.isStalling = !this.isGrounded && this.airspeed > 5 && k1.meta.stallFactor > 0.32;
-    this.currentWindVec.copy(k1.meta.wind);
-    this.lastLiftVec.copy(k1.meta.fLiftWorld);
-    this.lastDragVec.copy(k1.meta.fDragWorld);
-    this.lastThrustVec.copy(k1.meta.fThrustWorld);
-
+    this.recordTelemetry(k1.meta);
     this.resolveGroundAndObstacles(dt);
     this.updateSensors();
   }
 
+  /** Fuel burn, or electrical power from actuator-disc theory for battery types. */
+  consumeEnergy(dt, canRun) {
+    if (this.spec.energy === 'BATTERY') {
+      this.powerW = canRun ? 14 + this.propellerPowerW(this.thrustN, this.airspeed) : 0;
+      const dWh = (this.powerW * dt) / 3600;
+      this.energyUsedWh += dWh;
+      this.fuelLevel = Math.max(0, this.fuelLevel - dWh / this.spec.batteryWh);
+      return;
+    }
+    // kg/hr -> kg per dt
+    this.fuelFlowKgh = canRun ? 0.6 + this.throttleActual * 4.8 : 0;
+    const dFuel = (this.fuelFlowKgh / 3600) * dt;
+    this.fuelUsedKg += dFuel;
+    this.fuelLevel = Math.max(0, this.fuelLevel - dFuel / this.spec.fuelCapacityKg);
+  }
+
+  /** P = T (V + v_i) / eta with v_i from momentum theory in axial flight. */
+  propellerPowerW(thrust, airspeed, radius = this.spec.propRadius, eta = 0.65) {
+    if (thrust <= 0) return 0;
+    const area = Math.PI * radius * radius;
+    const half = airspeed / 2;
+    const vi = Math.sqrt(half * half + thrust / (2 * this.airDensity * area)) - half;
+    return (thrust * (airspeed + vi)) / eta;
+  }
+
+  recordTelemetry(meta) {
+    this.airDensity = meta.rho;
+    this.airspeed = meta.vAir;
+    this.aoaDeg = (meta.alpha * 180) / Math.PI;
+    this.sideslipDeg = (meta.beta * 180) / Math.PI;
+    this.liftN = meta.liftMag;
+    this.dragN = meta.dragMag;
+    this.thrustN = meta.thrustMag;
+    this.liftToDrag = this.dragN > 0.5 ? this.liftN / this.dragN : 0;
+    this.groundEffectFactor = meta.geBonus;
+    this.isStalling = !this.isGrounded && this.airspeed > 5 && meta.stallFactor > 0.32;
+    this.currentWindVec.copy(meta.wind);
+    this.lastLiftVec.copy(meta.fLiftWorld);
+    this.lastDragVec.copy(meta.fDragWorld);
+    this.lastThrustVec.copy(meta.fThrustWorld);
+  }
+
   resolveGroundAndObstacles(dt) {
-    const minY = FIXED_WING_SPECS.gearHeight;
+    const minY = this.spec.gearHeight;
     const upWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quaternion);
 
     if (this.position.y <= minY) {
@@ -607,8 +724,8 @@ export class FixedWingPhysics {
 
       // Realistic tire rolling resistance proportional to wheel normal load N = max(0, mg - Lift)
       // Asphalt rolling coeff mu_r = 0.025 while rolling, mu_brake = 0.35 when throttle idle!
-      const normalLoadN = Math.max(0, this.totalMass * FIXED_WING_SPECS.gravity - this.liftN);
-      const muRoll = this.throttleActual < 0.05 ? 0.35 : 0.025;
+      const normalLoadN = Math.max(0, this.totalMass * this.spec.gravity - this.liftN);
+      const muRoll = this.throttleActual < 0.05 ? 0.35 : this.spec.rollingFriction;
       const decel = (muRoll * normalLoadN) / this.totalMass;
       if (Math.abs(vFwd) > decel * dt) {
         vFwd -= Math.sign(vFwd) * decel * dt;
@@ -642,7 +759,7 @@ export class FixedWingPhysics {
     }
 
     // Building / Hangar obstacle collisions
-    const halfWingCollision = 1.6;
+    const halfWingCollision = this.spec.wingspan / 4;
     for (let i = 0; i < this.obstacles.length; i++) {
       const obs = this.obstacles[i];
       if (obs.type !== 'box') continue;
@@ -681,7 +798,7 @@ export class FixedWingPhysics {
   }
 
   updateSensors() {
-    const trueAlt = Math.max(0, this.position.y - FIXED_WING_SPECS.gearHeight);
+    const trueAlt = Math.max(0, this.position.y - this.spec.gearHeight);
     const trueAngles = this.getEulerAngles();
 
     if (!this.sensorNoiseEnabled) {
