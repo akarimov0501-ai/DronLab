@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DRON 6-DOF Sinov Muhiti va Dvigatel Laboratoriyasi</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- FPV / Center Artificial Horizon Reticle -->
+  <div id="fpv-overlay" class="fpv-overlay">
+    <svg id="horizon-svg" viewBox="-120 -120 240 240" width="200" height="200">
+      <defs>
+        <clipPath id="hud-clip">
+          <circle cx="0" cy="0" r="92" />
+        </clipPath>
+      </defs>
+      <g clip-path="url(#hud-clip)">
+        <g id="horizon-group">
+          <line x1="-110" y1="0" x2="-22" y2="0" stroke="#38bdf8" stroke-width="2" />
+          <line x1="22" y1="0" x2="110" y2="0" stroke="#38bdf8" stroke-width="2" />
+          <line x1="-26" y1="-25" x2="26" y2="-25" stroke="rgba(56,189,248,0.65)" stroke-width="1.5" />
+          <line x1="-16" y1="-50" x2="16" y2="-50" stroke="rgba(56,189,248,0.5)" stroke-width="1.5" />
+          <line x1="-26" y1="25" x2="26" y2="25" stroke="rgba(251,146,60,0.65)" stroke-width="1.5" stroke-dasharray="4 3" />
+          <line x1="-16" y1="50" x2="16" y2="50" stroke="rgba(251,146,60,0.5)" stroke-width="1.5" stroke-dasharray="4 3" />
+        </g>
+      </g>
+      <path d="M -14 0 L -5 0 L 0 5 L 5 0 L 14 0" fill="none" stroke="#22c55e" stroke-width="2.2" />
+      <circle cx="0" cy="0" r="2" fill="#22c55e" />
+    </svg>
+  </div>
+
+  <!-- Alert / Warning Banner -->
+  <div id="alert-banner" class="alert-banner hidden">
+    <span id="alert-text"></span>
+  </div>
+
+  <!-- Top Bar -->
+  <header class="hud-topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <div class="brand-title" data-i18n="brandTitle">DRON 6-DOF SINOV MUHITI</div>
+        <div class="brand-sub" data-i18n="brandSub">RK4 240Hz • VRS/ETL • ISA • IMU Noise • Blackbox</div>
+      </div>
+    </div>
+
+    <div class="top-controls">
+      <div class="segmented aircraft-seg" id="aircraft-selector">
+        <button data-aircraft="QUADCOPTER" data-i18n="acQuad">KVADRO</button>
+        <button data-aircraft="FIXED_WING" class="active" data-i18n="acMale">MALE UAV</button>
+        <button data-aircraft="LAB" data-i18n="acLab">DVIGATEL LAB</button>
+      </div>
+
+      <div class="segmented flight-only" id="mode-selector">
+        <button data-mode="HOVER" class="active" id="mode-btn-1">AUTO</button>
+        <button data-mode="STABILIZE" id="mode-btn-2">FBW-A</button>
+        <button data-mode="ACRO" id="mode-btn-3">MANUAL</button>
+      </div>
+
+      <div class="segmented flight-only" id="cam-selector">
+        <button data-cam="CHASE" class="active" data-i18n="camChase">CHASE</button>
+        <button data-cam="FPV" data-i18n="camFpv">FPV</button>
+        <button data-cam="ORBIT" data-i18n="camOrbit">ORBIT</button>
+        <button data-cam="GROUND" data-i18n="camSpotter">SPOTTER</button>
+      </div>
+
+      <div class="action-btns">
+        <button id="btn-takeoff" class="btn btn-primary flight-only" data-i18n="btnTakeoff">Uchish [T]</button>
+        <button id="btn-land" class="btn flight-only" data-i18n="btnLand">Qo'nish [L]</button>
+        <button id="btn-reset" class="btn flight-only" data-i18n="btnReset">Reset [R]</button>
+        <button id="btn-audio" class="btn">Ovoz: O'chiq</button>
+      </div>
+
+      <div class="segmented lang-seg" id="lang-selector" title="Til / Язык / Language">
+        <button data-lang="uz" class="active">UZ</button>
+        <button data-lang="ru">RU</button>
+        <button data-lang="en">EN</button>
+      </div>
+    </div>
+
+    <div class="gate-badge flight-only">
+      <span data-i18n="gatesTitle">HALQALAR</span>
+      <strong id="val-gates">0 / 6</strong>
+    </div>
+  </header>
+
+  <!-- Left Telemetry Panel (Flight Mode) -->
+  <aside class="hud-panel hud-left flight-only">
+    <div class="panel-header" data-i18n="panelTelemetry">JONLI TELEMETRIYA</div>
+
+    <div class="metric-grid">
+      <div class="metric">
+        <span class="label" data-i18n="lblAlt">BALANDLIK (AGL)</span>
+        <span class="value"><strong id="val-alt">0.0</strong> <small>m</small></span>
+      </div>
+      <div class="metric">
+        <span class="label" id="lbl-spd-title">HAVO TEZLIGI (TAS)</span>
+        <span class="value"><strong id="val-spd">0.0</strong> <small>m/s</small></span>
+      </div>
+      <div class="metric">
+        <span class="label" data-i18n="lblVs">VERTIKAL (V/S)</span>
+        <span class="value"><strong id="val-vs">0.0</strong> <small>m/s</small></span>
+      </div>
+      <div class="metric">
+        <span class="label" id="lbl-thrust-title">KO'TARISH (LIFT)</span>
+        <span class="value"><strong id="val-thrust">0.0</strong> <small>N</small></span>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" data-i18n="subAttitude">ORIENTATSIYA (IMU)</div>
+    <div class="attitude-row">
+      <div><span>PITCH</span><strong id="val-pitch">0.0°</strong></div>
+      <div><span>ROLL</span><strong id="val-roll">0.0°</strong></div>
+      <div><span>YAW</span><strong id="val-yaw">0.0°</strong></div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" data-i18n="subAero">AERODINAMIKA VA ATMOSFERA</div>
+    <div class="aero-rows">
+      <div class="kv">
+        <span id="lbl-aero-1">Hujum burchagi (AoA)</span>
+        <strong id="val-ge" class="accent-green">0.0°</strong>
+      </div>
+      <div class="kv">
+        <span id="lbl-aero-2">Aerodinamik sifat (L/D)</span>
+        <strong id="val-etl" class="accent-cyan">0.0:1</strong>
+      </div>
+      <div class="kv">
+        <span id="lbl-aero-3">Stall holati</span>
+        <strong id="val-vrs">XAVFSIZ</strong>
+      </div>
+      <div class="kv">
+        <span data-i18n="aeroRho">Havo zichligi (ISA ρ)</span>
+        <strong id="val-rho">1.165 kg/m³</strong>
+      </div>
+      <div class="kv">
+        <span data-i18n="aeroWind">Shamol (haqiqiy)</span>
+        <strong id="val-wind-live">0.0 m/s</strong>
+      </div>
+      <div class="kv">
+        <span data-i18n="aeroDrag">Havo qarshiligi (Drag)</span>
+        <strong id="val-drag">0.00 N</strong>
+      </div>
+      <div class="kv">
+        <span data-i18n="aeroMassTwr">Massa / TWR</span>
+        <strong id="val-mass-twr">48.0 kg • 0.56:1</strong>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" id="lbl-energy-title">YONILG'I (JET-A 14.0 kg)</div>
+    <div class="battery-bar-wrap">
+      <div id="bat-bar" class="battery-bar" style="width: 100%"></div>
+    </div>
+    <div class="aero-rows">
+      <div class="kv">
+        <span id="lbl-e-1">Pusher Tortish</span>
+        <strong id="val-volt">0.0 N</strong>
+      </div>
+      <div class="kv">
+        <span id="lbl-e-2">Qoldiq / Sarf</span>
+        <strong id="val-soc">100% (0.0 kg)</strong>
+      </div>
+      <div class="kv">
+        <span id="lbl-e-3">Oqim / EGT</span>
+        <strong id="val-power">0.0 kg/h • 320°C</strong>
+      </div>
+    </div>
+    <button id="btn-recharge" class="btn btn-full" data-i18n="btnRecharge">Yonilg'i / Zaryad to'ldirish</button>
+  </aside>
+
+  <!-- Right Panel: Tabbed Engineering Testbench (Flight Mode) -->
+  <aside class="hud-panel hud-right flight-only">
+    <div class="tab-bar" id="right-tabs">
+      <button data-tab="motors" class="active" data-i18n="tabMotors">Motor & Yuk</button>
+      <button data-tab="env" data-i18n="tabEnv">Muhit</button>
+      <button data-tab="pid" data-i18n="tabPid">PID & Sinov</button>
+    </div>
+
+    <!-- TAB 1: Motors, Fault Injection & Payload/CoG -->
+    <div class="tab-pane active" id="tab-motors">
+      <div id="quad-motors-section" style="display: none;">
+        <div class="panel-sub" data-i18n="subQuadMotors">4 TA MOTOR (NOSOZLIK SINOVI UCHUN BOSING)</div>
+        <div class="motors-list" id="motors-list">
+          <div class="motor-item" data-m="0">
+            <div class="motor-top">
+              <span data-i18n="m1Name">M1 (Old-O'ng)</span>
+              <div class="motor-top-right">
+                <strong class="m-rpm">0 RPM</strong>
+                <button class="fault-btn" data-fault="0">100%</button>
+              </div>
+            </div>
+            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
+            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
+          </div>
+          <div class="motor-item" data-m="2">
+            <div class="motor-top">
+              <span data-i18n="m3Name">M3 (Old-Chap)</span>
+              <div class="motor-top-right">
+                <strong class="m-rpm">0 RPM</strong>
+                <button class="fault-btn" data-fault="2">100%</button>
+              </div>
+            </div>
+            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
+            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
+          </div>
+          <div class="motor-item" data-m="3">
+            <div class="motor-top">
+              <span data-i18n="m4Name">M4 (Orqa-O'ng)</span>
+              <div class="motor-top-right">
+                <strong class="m-rpm">0 RPM</strong>
+                <button class="fault-btn" data-fault="3">100%</button>
+              </div>
+            </div>
+            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
+            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
+          </div>
+          <div class="motor-item" data-m="1">
+            <div class="motor-top">
+              <span data-i18n="m2Name">M2 (Orqa-Chap)</span>
+              <div class="motor-top-right">
+                <strong class="m-rpm">0 RPM</strong>
+                <button class="fault-btn" data-fault="1">100%</button>
+              </div>
+            </div>
+            <div class="bar-bg"><div class="bar-fill m-bar"></div></div>
+            <div class="motor-sub"><span class="m-n">0.0 N</span><span class="m-t">22°C</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="fw-propulsion-section">
+        <div class="panel-sub" data-i18n="subFwProp">TURBOPROP PUSHER & BOSHQARUV SIRTLARI</div>
+        <div class="motor-item">
+          <div class="motor-top">
+            <span data-i18n="fwPusherName">Orqa Pusher Vint</span>
+            <div class="motor-top-right">
+              <strong id="fw-rpm">0 RPM</strong>
+              <button class="fault-btn" id="btn-fw-fault">100%</button>
+            </div>
+          </div>
+          <div class="bar-bg"><div class="bar-fill" id="fw-rpm-bar"></div></div>
+          <div class="motor-sub"><span id="fw-thrust-n">0 N</span><span id="fw-egt">320°C</span></div>
+        </div>
+        <div class="aero-rows" style="margin-top: 8px;">
+          <div class="kv"><span data-i18n="fwAil">Eleron (Aileron)</span><strong id="fw-ail">0%</strong></div>
+          <div class="kv"><span data-i18n="fwEle">V-Dum (Elevator)</span><strong id="fw-ele">0%</strong></div>
+          <div class="kv"><span data-i18n="fwRud">V-Dum (Rudder)</span><strong id="fw-rud">0%</strong></div>
+          <div class="kv"><span data-i18n="fwGear">Shassi (Landing Gear)</span><strong id="fw-gear">YIG'ILGAN</strong></div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subPayload">YUK VA OG'IRLIK MARKAZI (CoG)</div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slPayload">Qo'shimcha yuk (Payload)</span>
+          <strong id="lbl-payload">0.0 kg</strong>
+        </div>
+        <input id="sl-payload" type="range" min="0" max="1.4" step="0.05" value="0" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slCogX">Og'irlik markazi siljishi X</span>
+          <strong id="lbl-cog-x">0.0 cm</strong>
+        </div>
+        <input id="sl-cog-x" type="range" min="-3.5" max="3.5" step="0.5" value="0" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slCogZ">Og'irlik markazi siljishi Z</span>
+          <strong id="lbl-cog-z">0.0 cm</strong>
+        </div>
+        <input id="sl-cog-z" type="range" min="-3.5" max="3.5" step="0.5" value="0" />
+      </div>
+    </div>
+
+    <!-- TAB 2: Environment, ISA Atmosphere & Visuals -->
+    <div class="tab-pane" id="tab-env">
+      <div class="panel-sub" data-i18n="subWind">SHAMOL VA TURBULENTLIK</div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slWindSpd">Shamol tezligi</span>
+          <strong id="lbl-wind-spd">2.5 m/s</strong>
+        </div>
+        <input id="sl-wind-spd" type="range" min="0" max="15" step="0.5" value="2.5" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slWindDir">Shamol yo'nalishi</span>
+          <strong id="lbl-wind-dir">45°</strong>
+        </div>
+        <input id="sl-wind-dir" type="range" min="0" max="360" step="5" value="45" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slTurb">Turbulentlik (Gust)</span>
+          <strong id="lbl-turb">35%</strong>
+        </div>
+        <input id="sl-turb" type="range" min="0" max="100" step="5" value="35" />
+      </div>
+      <button id="btn-gust" class="btn btn-warn btn-full" data-i18n="btnGust">⚡ Shamol zarbasi (+12 m/s)</button>
+
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subIsa">ISA ATMOSFERA (BALANDLIK / HARORAT)</div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slElev">Maydon balandligi (ASL)</span>
+          <strong id="lbl-elev">450 m</strong>
+        </div>
+        <input id="sl-elev" type="range" min="0" max="3500" step="100" value="450" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span data-i18n="slTemp">Havo harorati</span>
+          <strong id="lbl-temp">22°C</strong>
+        </div>
+        <input id="sl-temp" type="range" min="-10" max="48" step="1" value="22" />
+      </div>
+
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subSensors">SENSOR VA KO'RINISH</div>
+      <label class="toggle-row">
+        <input id="chk-sensor-noise" type="checkbox" checked />
+        <span data-i18n="chkNoise">Real IMU / Baro sensor shovqini</span>
+      </label>
+      <label class="toggle-row">
+        <input id="chk-vectors" type="checkbox" checked />
+        <span data-i18n="chkVectors">Fizik vektorlar (Tortish / Drag / Shamol) [V]</span>
+      </label>
+      <label class="toggle-row">
+        <input id="chk-trail" type="checkbox" checked />
+        <span data-i18n="chkTrail">3D Parvoz traektoriyasi</span>
+      </label>
+      <button id="btn-clear-trail" class="btn btn-full" data-i18n="btnClearTrail">Traektoriyani tozalash</button>
+    </div>
+
+    <!-- TAB 3: Live PID Tuning, Automated Tests & Blackbox -->
+    <div class="tab-pane" id="tab-pid">
+      <div class="panel-sub" data-i18n="subAutoTests">AVTOMATIK SINOV SSENARIYLARI</div>
+      <div class="test-grid">
+        <button id="btn-test-alt" class="btn btn-primary">Balandlik Step (+15m)</button>
+        <button id="btn-test-roll" class="btn btn-primary">Roll Step (±25°)</button>
+        <button id="btn-test-square" class="btn btn-primary">Loiter Orbit (90m)</button>
+        <button id="btn-test-stop" class="btn" data-i18n="btnStop">To'xtatish</button>
+      </div>
+
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subPidTune">JONLI PID SOZLASH (TUNING)</div>
+      <div class="slider-group">
+        <div class="slider-label"><span>Rate Kp</span><strong id="lbl-kp">0.18</strong></div>
+        <input id="sl-kp" type="range" min="0.04" max="0.45" step="0.01" value="0.18" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span>Rate Ki</span><strong id="lbl-ki">0.06</strong></div>
+        <input id="sl-ki" type="range" min="0.00" max="0.25" step="0.01" value="0.06" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span>Rate Kd</span><strong id="lbl-kd">0.0045</strong></div>
+        <input id="sl-kd" type="range" min="0.000" max="0.016" step="0.0005" value="0.0045" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span>Angle Kp</span><strong id="lbl-akp">5.2</strong></div>
+        <input id="sl-akp" type="range" min="1.5" max="10.0" step="0.1" value="5.2" />
+      </div>
+      <button id="btn-pid-reset" class="btn btn-full" data-i18n="btnPidReset">Standart PID qiymatlari</button>
+
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subBlackbox">BLACKBOX MA'LUMOT YOZISH (CSV)</div>
+      <div class="test-grid">
+        <button id="btn-rec" class="btn">● REC Boshlash</button>
+        <button id="btn-csv" class="btn" data-i18n="btnCsv">CSV Yuklash</button>
+      </div>
+      <div id="lbl-rec-status" class="rec-status" data-i18n="recIdle">Yozilmagan (0 namuna)</div>
+    </div>
+  </aside>
+
+  <!-- Live Oscilloscope Widget (Flight Mode) -->
+  <section class="hud-scope flight-only">
+    <div class="scope-header">
+      <span class="scope-title" data-i18n="scopeTitle">OSSILLOSKOP (REAL-TIME)</span>
+      <div class="scope-tabs" id="scope-tabs">
+        <button data-scope="ALT" class="active" data-i18n="scopeAlt">ALT</button>
+        <button data-scope="PID" data-i18n="scopePid">PID</button>
+        <button data-scope="MOTORS" data-i18n="scopeRpm">RPM</button>
+        <button data-scope="POWER" data-i18n="scopePower">V/A</button>
+      </div>
+    </div>
+    <canvas id="scope-canvas" width="380" height="96"></canvas>
+  </section>
+
+  <!-- Bottom Keyboard Controls Hint (Flight Mode) -->
+  <footer class="hud-bottom flight-only" id="hud-bottom">
+    <div class="key-hint"><kbd>S</kbd>/<kbd>W</kbd> <span id="hint-pitch">Ko'tarish/Tushish</span></div>
+    <div class="key-hint"><kbd>A</kbd><kbd>D</kbd> <span id="hint-roll">Qiyalik (Roll)</span></div>
+    <div class="key-hint"><kbd>Space</kbd>/<kbd>Shift</kbd> <span id="hint-thr">Gaz / Tezlik</span></div>
+    <div class="key-hint"><kbd>Q</kbd><kbd>E</kbd> <span id="hint-yaw">Rudder</span></div>
+    <div class="key-hint"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> <span data-i18n="hintMode">Rejim</span></div>
+    <div class="key-hint"><kbd>C</kbd> <span data-i18n="hintCam">Kamera</span></div>
+  </footer>
+
+  <!-- ================================================================== -->
+  <!-- PROPULSION & ENGINE TEST LABORATORY HUD (Shown only in LAB mode)   -->
+  <!-- ================================================================== -->
+  <aside class="hud-panel hud-left lab-only hidden">
+    <div class="panel-header" data-i18n="labTelTitle">DINAMOMETR TELEMETRIYASI</div>
+
+    <div class="metric-grid">
+      <div class="metric">
+        <span class="label" data-i18n="labStatThrust">STATIK TORTISH</span>
+        <span class="value"><strong id="lab-thrust">0.0</strong> <small>N</small></span>
+      </div>
+      <div class="metric">
+        <span class="label" data-i18n="labRpm">AYLANISH (RPM)</span>
+        <span class="value"><strong id="lab-rpm">0</strong></span>
+      </div>
+      <div class="metric">
+        <span class="label" id="lab-pwr-lbl">ELEKTR QUVVAT</span>
+        <span class="value"><strong id="lab-power">0</strong> <small id="lab-pwr-unit">W</small></span>
+      </div>
+      <div class="metric">
+        <span class="label" id="lab-temp-lbl">CHULG'AM HARORAT</span>
+        <span class="value"><strong id="lab-temp">22</strong> <small>°C</small></span>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" data-i18n="labBenchSub">STEND O'LCHOVLARI</div>
+    <div class="aero-rows">
+      <div class="kv"><span data-i18n="labTorque">Burilish momenti (Torque)</span><strong id="lab-torque">0.000 N·m</strong></div>
+      <div class="kv"><span data-i18n="labShaft">Val quvvati (Shaft Power)</span><strong id="lab-shaft">0 W</strong></div>
+      <div class="kv"><span data-i18n="labEff">Foydali ish koeffitsienti (FIK)</span><strong id="lab-eff" class="accent-green">0.0%</strong></div>
+      <div class="kv"><span id="lab-gpw-lbl">Samaradorlik (g/W)</span><strong id="lab-gpw" class="accent-cyan">0.0 g/W</strong></div>
+      <div class="kv"><span data-i18n="labMach">Vint uchi tezligi (Tip Mach)</span><strong id="lab-mach">0.00 M</strong></div>
+      <div class="kv"><span data-i18n="labVe">Havo oqimi (Slipstream)</span><strong id="lab-ve">0.0 m/s</strong></div>
+      <div class="kv"><span id="lab-elec-lbl">Tok / Kuchlanish</span><strong id="lab-elec">0.0 A • 16.2 V</strong></div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" data-i18n="labCtrlSub">STEND BOSHQARUVI (GAZ)</div>
+    <div class="slider-group">
+      <div class="slider-label">
+        <span data-i18n="labThrottle">Gaz (Throttle)</span>
+        <strong id="lab-thr-lbl">35%</strong>
+      </div>
+      <input id="sl-lab-thr" type="range" min="0" max="100" step="1" value="35" />
+    </div>
+
+    <div class="test-grid">
+      <button id="btn-lab-sweep" class="btn btn-primary">▶ Sweep (0→100%)</button>
+      <button id="btn-lab-cool" class="btn" data-i18n="btnCool">❄ Sovutish</button>
+    </div>
+    <div class="test-grid" style="margin-top: 6px;">
+      <button id="btn-lab-csv" class="btn" data-i18n="btnLabCsv">CSV Hisobot</button>
+      <button id="btn-lab-apply" class="btn btn-warn" data-i18n="btnLabApply">✈ Uchishga qo'llash</button>
+    </div>
+  </aside>
+
+  <aside class="hud-panel hud-right lab-only hidden">
+    <div class="panel-header" data-i18n="labCfgTitle">DVIGATEL KONFIGURATSIYASI</div>
+
+    <div class="tab-bar" style="grid-template-columns: 1fr 1fr;" id="lab-type-tabs">
+      <button data-labtype="BLDC" class="active" data-i18n="labTabBldc">BLDC (Kvadro)</button>
+      <button data-labtype="TURBOPROP" data-i18n="labTabTurbo">Turboprop (MALE)</button>
+    </div>
+
+    <!-- BLDC Config -->
+    <div id="lab-cfg-bldc">
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slKv">Motor KV reytingi</span><strong id="lbl-lab-kv">920 KV</strong></div>
+        <input id="sl-lab-kv" type="range" min="400" max="2600" step="20" value="920" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slRm">Chulg'am qarshiligi (Rm)</span><strong id="lbl-lab-rm">0.085 Ω</strong></div>
+        <input id="sl-lab-rm" type="range" min="0.03" max="0.25" step="0.005" value="0.085" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slCells">Batareya (LiPo Cells)</span><strong id="lbl-lab-cells">4S (16.2V)</strong></div>
+        <input id="sl-lab-cells" type="range" min="3" max="6" step="1" value="4" />
+      </div>
+      <div class="divider"></div>
+      <div class="panel-sub" data-i18n="subPropGeo">VINT (PROPELLER) GEOMETRIYASI</div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slDiamIn">Diametr (dyuym)</span><strong id="lbl-lab-diam">10.0"</strong></div>
+        <input id="sl-lab-diam" type="range" min="5" max="15" step="0.5" value="10" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slPitchIn">Qadam (Pitch)</span><strong id="lbl-lab-pitch">4.5"</strong></div>
+        <input id="sl-lab-pitch" type="range" min="2.5" max="8.0" step="0.5" value="4.5" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slBlades">Parraklar soni</span><strong id="lbl-lab-blades">3 parrak</strong></div>
+        <input id="sl-lab-blades" type="range" min="2" max="4" step="1" value="3" />
+      </div>
+    </div>
+
+    <!-- Turboprop Config -->
+    <div id="lab-cfg-turbo" style="display: none;">
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slMaxKw">Maksimal quvvat</span><strong id="lbl-lab-tkw">10 kW</strong></div>
+        <input id="sl-lab-tkw" type="range" min="5" max="45" step="1" value="10" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slDiamM">Vint diametri</span><strong id="lbl-lab-tdiam">1.00 m</strong></div>
+        <input id="sl-lab-tdiam" type="range" min="0.72" max="1.60" step="0.04" value="1.00" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slPitchDeg">Parrak burchagi (Pitch)</span><strong id="lbl-lab-tpitch">18°</strong></div>
+        <input id="sl-lab-tpitch" type="range" min="10" max="32" step="1" value="18" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slBlades">Parraklar soni</span><strong id="lbl-lab-tblades">3 parrak</strong></div>
+        <input id="sl-lab-tblades" type="range" min="3" max="5" step="1" value="3" />
+      </div>
+      <div class="slider-group">
+        <div class="slider-label"><span data-i18n="slComp">Kompressor siqish nisbati</span><strong id="lbl-lab-tcomp">8.5:1</strong></div>
+        <input id="sl-lab-tcomp" type="range" min="6.0" max="14.0" step="0.5" value="8.5" />
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <div class="panel-sub" data-i18n="subLabIsa">SINOV KAMERASI ATMOSFERASI (ISA)</div>
+    <div class="slider-group">
+      <div class="slider-label"><span data-i18n="slLabElev">Balandlik (ASL)</span><strong id="lbl-lab-elev">450 m</strong></div>
+      <input id="sl-lab-elev" type="range" min="0" max="3500" step="100" value="450" />
+    </div>
+    <div class="slider-group">
+      <div class="slider-label"><span data-i18n="slLabTemp">Xona / Tashqi harorat</span><strong id="lbl-lab-temp">22°C</strong></div>
+      <input id="sl-lab-temp" type="range" min="-10" max="48" step="1" value="22" />
+    </div>
+  </aside>
+
+  <!-- Bottom Center Lab Characteristic Curves -->
+  <section class="hud-scope lab-only hidden" style="bottom: 14px;">
+    <div class="scope-header">
+      <span class="scope-title" data-i18n="labChartTitle">DINAMOMETR GRAFIGI</span>
+      <div class="scope-tabs" id="lab-chart-tabs">
+        <button data-lchart="THRUST" class="active" data-i18n="lchThrust">TORTISH</button>
+        <button data-lchart="EFF" data-i18n="lchEff">FIK / g·W⁻¹</button>
+        <button data-lchart="THERMAL" data-i18n="lchThermal">HARORAT</button>
+      </div>
+    </div>
+    <canvas id="lab-canvas" width="380" height="96"></canvas>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
